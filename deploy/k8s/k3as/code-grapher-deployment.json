@@ -1,0 +1,83 @@
+{
+  "apiVersion": "apps/v1",
+  "kind": "Deployment",
+  "metadata": {
+    "name": "code-grapher",
+    "namespace": "default",
+    "labels": {
+      "app": "code-grapher"
+    }
+  },
+  "spec": {
+    "replicas": 1,
+    "strategy": {
+      "type": "Recreate"
+    },
+    "selector": {
+      "matchLabels": {
+        "app": "code-grapher"
+      }
+    },
+    "template": {
+      "metadata": {
+        "labels": {
+          "app": "code-grapher"
+        },
+        "annotations": {
+          "init-pro.io/host-mounts": "/data/cg-data=/data2/cg-data"
+        }
+      },
+      "spec": {
+        "nodeName": "node04",
+        "containers": [
+          {
+            "name": "cg-server",
+            "image": "docker.io/library/code-grapher:k3as-f59c206",
+            "imagePullPolicy": "IfNotPresent",
+            "env": [
+              {
+                "name": "CG_DB_PATH",
+                "value": "/data/cg-data/code-grapher.db"
+              },
+              {
+                "name": "CG_WEB_DIST",
+                "value": "/app/web/dist"
+              },
+              {
+                "name": "CG_ANALYZE_CONCURRENCY",
+                "value": "0"
+              },
+              {
+                "name": "RUST_LOG",
+                "value": "info,cg_server=debug"
+              }
+            ],
+            "ports": [
+              {
+                "name": "http",
+                "containerPort": 7800,
+                "protocol": "TCP"
+              }
+            ],
+            "readinessProbe": {
+              "httpGet": {
+                "path": "/api/health",
+                "port": 7800
+              },
+              "initialDelaySeconds": 3,
+              "periodSeconds": 10
+            },
+            "livenessProbe": {
+              "httpGet": {
+                "path": "/api/health",
+                "port": 7800
+              },
+              "initialDelaySeconds": 10,
+              "periodSeconds": 20
+            }
+          }
+        ]
+      }
+    }
+  }
+}
