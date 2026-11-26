@@ -68,13 +68,19 @@ pub async fn create(
 }
 
 /// Register a local checkout, then kick off indexing right away.
+/// The stored `git_url` is always the canonical identity: an explicit
+/// `body.git_url` is validated (invalid -> 400) and normalized; left blank,
+/// the checkout's `origin` remote is read instead, so path-registered repos
+/// get a `feature_repo_id` without extra input.
 async fn register_by_path(
     state: AppState,
     body: &CreateRepo,
     path: &str,
 ) -> Result<Json<Value>, ApiError> {
     let name = body.name.clone().unwrap_or_else(|| path_tail(path));
-    let repo = repos::upsert(&state.db, path, &name, body.git_url.as_deref())
+    let git_url = cg_indexer::resolve_git_url(std::path::Path::new(path), body.git_url.as_deref())
+        .map_err(|e| err(StatusCode::BAD_REQUEST, format!("invalid git_url: {e:#}")))?;
+    let repo = repos::upsert(&state.db, path, &name, git_url.as_deref())
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     state.emit(&json!({"type": "repo_added", "repo_id": repo.id}));
@@ -275,6 +281,104 @@ pub async fn remove(
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// `PATCH /api/repos/{id}` body: backfill the Git URL identity of a
+/// path-registered repo. `auto_detect` reads the local checkout's origin;
+/// `git_url` is validated + canonicalized (`""`/`null` clears it).
+#[derive(Deserialize)]
+pub struct UpdateGitUrl {
+    /// Outer `None` = key absent (400); `Some(None)` = explicit `null` (clears).
+    #[serde(default, deserialize_with = "present")]
+    pub git_url: Option<Option<String>>,
+    #[serde(default)]
+    pub auto_detect: bool,
+}
+
+/// Keep "key present with null" (`Some(None)`) distinct from "key absent"
+/// (`None`, via `#[serde(default)]`).
+fn present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+/// Resolve the target identity: `auto_detect` -> checkout origin (400 when
+/// none); non-blank `git_url` -> canonicalized (400 when invalid); blank or
+/// `null` `git_url` -> clear; nothing supplied -> 400.
+fn resolve_update_target(
+    repo: &Repo,
+    body: &UpdateGitUrl,
+) -> Result<(Option<String>, bool), ApiError> {
+    let path = std::path::Path::new(&repo.path);
+    let bad_request =
+        |e: anyhow::Error| err(StatusCode::BAD_REQUEST, format!("invalid git_url: {e:#}"));
+    if body.auto_detect {
+        let url = cg_indexer::resolve_git_url(path, None)
+            .map_err(bad_request)?
+            .ok_or_else(|| {
+                err(
+                    StatusCode::BAD_REQUEST,
+                    "未能从本地 checkout 识别 origin remote，请手动填写 Git URL",
+                )
+            })?;
+        return Ok((Some(url), true));
+    }
+    // absent -> None; present -> Some(inner) with inner = Some(text) | None (null)
+    let git_url: Option<Option<&str>> = body.git_url.as_ref().map(Option::as_deref);
+    match git_url {
+        Some(Some(raw)) if !raw.trim().is_empty() => {
+            let url = cg_indexer::resolve_git_url(path, Some(raw.trim()))
+                .map_err(bad_request)?
+                .expect("non-blank explicit git_url always resolves to Some");
+            Ok((Some(url), false))
+        }
+        Some(_) => Ok((None, false)), // explicit blank / null clears the identity
+        None => Err(err(
+            StatusCode::BAD_REQUEST,
+            "body must carry 'git_url' or 'auto_detect'",
+        )),
+    }
+}
+
+/// Backfill or change a repo's Git URL identity (web "Git URL" button).
+/// A canonical URL already owned by another repo -> 409 with that repo.
+pub async fn update_git_url(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+    Json(body): Json<UpdateGitUrl>,
+) -> Result<Json<Value>, ApiError> {
+    let repo = repos::get(&state.db, id)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, format!("repo {id} not found")))?;
+    let (target, detected) = resolve_update_target(&repo, &body)?;
+    if let Some(canonical) = target.as_deref() {
+        if let Some(other) = repos::get_by_git_url(&state.db, canonical)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?
+        {
+            if other.id != id {
+                return Err((
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": format!("该 Git URL 已被仓库 {} 使用", other.name),
+                        "repo": other,
+                    })),
+                ));
+            }
+        }
+    }
+    let repo = repos::set_git_url(&state.db, id, target.as_deref())
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let feature_repo_id = feature_repo_id(repo.git_url.as_deref());
+    Ok(Json(json!({
+        "repo": repo,
+        "feature_repo_id": feature_repo_id,
+        "detected": detected,
+    })))
 }
 
 #[derive(Deserialize, Default)]

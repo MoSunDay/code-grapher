@@ -11,6 +11,9 @@ pub async fn open(db_path: &std::path::Path) -> Result<Connection> {
     Ok(conn)
 }
 
+/// Register a local checkout. `git_url` is validated + canonicalized when given
+/// (invalid -> error); when omitted, the checkout's `origin` remote is read so
+/// the repo still gets a feature identity.
 pub async fn add_repo(
     conn: &Connection,
     path: &str,
@@ -28,7 +31,8 @@ pub async fn add_repo(
             .to_string_lossy()
             .to_string()
     });
-    repos::upsert(conn, &canonical, &name, git_url).await
+    let git_url = cg_indexer::resolve_git_url(std::path::Path::new(&canonical), git_url)?;
+    repos::upsert(conn, &canonical, &name, git_url.as_deref()).await
 }
 
 pub async fn resolve_repo(conn: &Connection, sel: Option<&str>) -> Result<Repo> {

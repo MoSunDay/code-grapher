@@ -23,6 +23,24 @@ async fn full_roundtrip() {
     assert_eq!(repo.name, "demo");
     let again = repos::upsert(&conn, "/tmp/demo", "demo2", None).await.unwrap();
     assert_eq!(again.id, repo.id, "upsert is idempotent on path");
+    assert_eq!(again.name, "demo2");
+    assert_eq!(
+        again.git_url.as_deref(),
+        Some("https://x/demo.git"),
+        "upsert with None git_url keeps the existing identity"
+    );
+    let replaced = repos::upsert(&conn, "/tmp/demo", "demo2", Some("github.com/x/demo"))
+        .await
+        .unwrap();
+    assert_eq!(replaced.git_url.as_deref(), Some("github.com/x/demo"));
+    assert_eq!(
+        repos::set_git_url(&conn, repo.id, None)
+            .await
+            .unwrap()
+            .git_url,
+        None,
+        "explicit clear via set_git_url"
+    );
 
     // file
     let fid = files::upsert(&conn, repo.id, "src/lib.rs", Some("rust"), "abc", 123, 42)

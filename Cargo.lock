@@ -496,6 +496,7 @@ dependencies = [
  "anyhow",
  "cg-core",
  "cg-db",
+ "cg-feature",
  "libsql",
  "notify",
  "notify-debouncer-full",

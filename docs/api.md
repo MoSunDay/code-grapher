@@ -12,7 +12,9 @@
 - `GET /api/repos` → `{repos:[Repo]}`，Repo 含 `stats:{files,symbols,edges,pending_tasks}` 与 `status`
 - `POST /api/repos` 两种模式，**注册即自动触发全量索引**（索引完成自动入队 LLM 理解任务）：
   - url 模式（主路径）body `{url, name?}`：校验并归一化 url（`canonical_git_url`）→ 查重（同一 canonical url 已注册返回 409 + `{error, repo}`）→ 插入 `status:'cloning'` 行并**立即返回** → 后台 `git clone` 到 `clones_root`（`CG_REPOS_DIR` 覆盖，默认 `./repos`；克隆禁用终端交互，私有仓库凭证走服务器 git 环境）→ 成功置 `ready`、WS 推 `clone_done`、启动 watcher 并自动索引；失败置 `failed`（`error` 带原因）、WS 推 `clone_failed`。克隆目录名 `净化名-fnv1a16(url)` 防穿越/防冲突。服务重启时中断的 cloning 行置 `failed`
-  - path 模式（兼容）body `{path, name?, git_url?}`：注册本地已存在 checkout，upsert 后同样自动索引
+  - path 模式（兼容）body `{path, name?, git_url?}`：注册本地已存在 checkout，upsert 后同样自动索引。`git_url` 可选；留空时自动读取本地 checkout 的 origin remote（`git remote get-url origin`，纯本地、不联网）并归一化为 canonical 身份（识别不到则存 null）；显式填写会校验并归一化，非法 → 400 `{error:"invalid git_url: …"}`。入库的始终是归一化 URL（userinfo 凭证被剥离），与 url 模式一致
+  - path 模式**不做** canonical 查重（与 url 模式/PATCH 不同）：同一仓库的多个本地 checkout 可分别登记并共享同一 feature 分区，属预期；重复登记同一路径为 upsert，`git_url` 留空且识别不到 origin 时**保留**已有身份（`COALESCE`），只有 `PATCH` 显式清空才会置 null
+  - 服务启动时会自愈 Git URL 身份（幂等）：为**无 `git_url` 的 `ready` 本地仓库**自动回填 origin remote；旧行的原始拼写（如 `https://github.com/o/r.git`）归一化为 canonical，保证 `get_by_git_url` 查重看到同一身份。canonical 身份已被其他仓库占用的行跳过（避免两行共享同一 feature 分区），无法解析的旧值原样保留。无需重新登记即可获得 `feature_repo_id`
 - Repo 新增 `status: cloning|ready|failed` 与 `error`（failed 时的原因）
 - **failed 重试**：对 `failed` 仓库重发同一 URL = 重置为 `cloning` 并重新克隆（响应含 `retried:true`）；`cloning`/`ready` 状态仍返回 409
 - **克隆超时**：`CG_CLONE_TIMEOUT` 环境变量（秒，默认 `1800`，`0` 或非法值 = 不限）；超时置 `failed`（error 带原因）并清理半克隆目录
@@ -22,7 +24,14 @@
 - **索引单飞**：同一仓库同一时刻只允许一个索引任务（API 与 watcher 共享 per-repo 锁）。API 冲突时直接返回 `already_running`；watcher 事件不丢弃，排队等当前 run 结束后以 `trigger=watch` 执行，保证变更不丢、图谱不并发写
 - `POST /api/repos/{id}/analyze` → `{enqueued:N}`（为全部函数入队 hidden_calls 任务）
 - `GET /api/repos/{id}` → `{repo, last_run, stats, feature_repo_id}`
-- Repo 响应均含计算字段 `feature_repo_id = sha256(canonical(git_url))`；`git_url` 缺失或非法时为 `null`（前端据此提示“该仓库未配置 Git URL，仓库理解不可用”并引导补填 Git URL 或改选 URL 注册的仓库）
+- `PATCH /api/repos/{id}` body `{git_url?, auto_detect?}` → `{repo, feature_repo_id, detected}`：补填/修改仓库 Git URL 身份（web 仓库切换器「Git URL」按钮）。按序判定：
+  - `auto_detect:true` → 从 `repo.path` 的本地 checkout 识别 origin remote 并归一化，`detected:true`；识别不到 → 400 `{error:"未能从本地 checkout 识别 origin remote，请手动填写 Git URL"}`
+  - 否则 `git_url` 非空白 → 校验并归一化后写入（`detected:false`）；非法 → 400 `{error:"invalid git_url: …"}`
+  - 否则 `git_url` 为 `""` 或 `null` → 清空身份（`git_url`/`feature_repo_id` 置 null，`detected:false`）
+  - 两者都没带 → 400 `{error:"body must carry 'git_url' or 'auto_detect'"}`
+  - 目标 canonical URL 已被**其他**仓库使用 → 409 `{error:"该 Git URL 已被仓库 <name> 使用", repo:<占用仓库>}`，本仓库不变；仓库不存在 → 404 `{error:"repo <id> not found"}`
+  - 不触发索引，不影响 `status`；成功后响应 `repo` 为更新后的行
+- Repo 响应均含计算字段 `feature_repo_id = sha256(canonical(git_url))`；`git_url` 缺失或非法时为 `null`（前端据此提示“该仓库未配置 Git URL，仓库理解不可用”并引导通过 `PATCH /api/repos/{id}` 补填 Git URL（可自动识别本地 checkout 的 origin）或改选 URL 注册的仓库）
 
 ## Features（仓库理解，MR 分支模型，git_url 身份）
 `repo_id` 一律是 `sha256(canonical_git_url)`（64 位小写 hex），不是数据库自增 ID。每个 `repo_id` 在 feature-root 下是**一个独立 git 文档仓库**：`main` = 已合并稳定态，`mr/<功能名>` 分支 = 该功能的草稿（MR），`docs/<功能名>/` = 该 MR 的文件命名空间（任意 `.md`/`.json` 等文本树），`_changelog/` = 审批记录。MR 唯一 ID 即 `name`（中文可用；拒绝空格、`/`、`~^:?*[\\`、`..`、`.lock` 结尾、`_` 前缀保留名、控制字符，≤128 字节）。

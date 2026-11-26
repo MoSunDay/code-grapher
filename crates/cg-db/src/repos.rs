@@ -43,11 +43,15 @@ fn map_repo(row: &libsql::Row) -> Result<Repo> {
     })
 }
 
+/// Insert or refresh a repo row by path. A `None` git_url never clears an
+/// existing identity (only `set_git_url` / PATCH do): `ensure_repo` passes
+/// `None` on every CLI index run and must not undo a configured identity.
 pub async fn upsert(conn: &Connection, path: &str, name: &str, git_url: Option<&str>) -> Result<Repo> {
     let mut rows = conn
         .query(
             "INSERT INTO repositories(path, name, git_url) VALUES (?1, ?2, ?3)
-             ON CONFLICT(path) DO UPDATE SET name = excluded.name, git_url = excluded.git_url
+             ON CONFLICT(path) DO UPDATE SET name = excluded.name,
+               git_url = COALESCE(excluded.git_url, repositories.git_url)
              RETURNING id, path, name, git_url, created_at, status, error",
             params![path, name, git_url],
         )
@@ -76,6 +80,21 @@ pub async fn insert(
         .await?;
     let row = rows.next().await?.expect("insert returns row");
     map_repo(&row)
+}
+
+/// Set (or clear, with `None`) a repo's git_url identity. Errors when the row
+/// no longer exists.
+pub async fn set_git_url(conn: &Connection, id: i64, git_url: Option<&str>) -> Result<Repo> {
+    let mut rows = conn
+        .query(
+            &format!("UPDATE repositories SET git_url = ?2 WHERE id = ?1 RETURNING {REPO_COLS}"),
+            params![id, git_url],
+        )
+        .await?;
+    match rows.next().await? {
+        Some(row) => map_repo(&row),
+        None => Err(anyhow::anyhow!("repo {id} not found")),
+    }
 }
 
 /// Update lifecycle status (cloning|ready|failed) and optional error detail.
@@ -141,6 +160,21 @@ pub async fn list(conn: &Connection) -> Result<Vec<RepoWithStats>> {
         };
         let feature_repo_id = feature_repo_id_of(&repo);
         out.push(RepoWithStats { repo, stats, feature_repo_id });
+    }
+    Ok(out)
+}
+
+/// All repo rows without aggregate stats (startup self-heal / lightweight scans).
+pub async fn all(conn: &Connection) -> Result<Vec<Repo>> {
+    let mut rows = conn
+        .query(
+            &format!("SELECT {REPO_COLS} FROM repositories ORDER BY id"),
+            (),
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(map_repo(&row)?);
     }
     Ok(out)
 }

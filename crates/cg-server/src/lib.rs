@@ -7,6 +7,7 @@ pub mod ws;
 
 use anyhow::Result;
 use cg_analyzer::{AnalyzerConfig, OpencodeClient};
+use cg_feature::canonical_git_url;
 use index_jobs::{claim, failed_event, release, spawn_claimed, IndexJob};
 use state::{AppState, ServerConfig};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,13 +26,21 @@ pub async fn run(cfg: ServerConfig) -> Result<()> {
             tracing::warn!(n, "marked interrupted clones as failed");
         }
     }
+    let (backfilled, normalized) = backfill_git_urls(&db).await;
+    if backfilled > 0 || normalized > 0 {
+        tracing::info!(
+            backfilled,
+            normalized,
+            "healed git_url identities from local checkouts"
+        );
+    }
 
     if cfg.watch {
-        for repo in cg_db::repos::list(&db).await.unwrap_or_default() {
-            if repo.repo.status != cg_core::repo_status::READY {
+        for repo in cg_db::repos::all(&db).await.unwrap_or_default() {
+            if repo.status != cg_core::repo_status::READY {
                 continue; // cloning dirs do not exist yet; failed dirs are unusable
             }
-            spawn_repo_watcher(state.clone(), repo.repo.clone());
+            spawn_repo_watcher(state.clone(), repo.clone());
         }
         tracing::info!("watchers started for existing repos");
     }
@@ -74,6 +83,78 @@ pub async fn run(cfg: ServerConfig) -> Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
+}
+
+/// Startup self-heal for Git URL identities (idempotent; returns
+/// `(backfilled, normalized)`): `ready` local repos without a `git_url` get it
+/// from the checkout's `origin` remote, and legacy raw spellings are rewritten
+/// to the canonical form so URL dedup (`get_by_git_url`) sees one identity. An
+/// identity already owned by another row is skipped (two rows must not share
+/// one feature partition); per-row failures are logged and the loop continues.
+pub async fn backfill_git_urls(db: &libsql::Connection) -> (usize, usize) {
+    let rows = match cg_db::repos::all(db).await {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!(error = %e, "git_url backfill skipped: cannot list repos");
+            return (0, 0);
+        }
+    };
+    let mut backfilled = 0;
+    let mut normalized = 0;
+    for repo in rows {
+        let id = repo.id;
+        let path = std::path::Path::new(&repo.path);
+        // target = (canonical identity, came_from_origin)
+        let target = match repo.git_url.as_deref() {
+            // legacy raw spelling: rewrite to canonical when parseable
+            Some(raw) => match canonical_git_url(raw) {
+                Ok(canonical) if canonical != raw => Some((canonical, false)),
+                Ok(_) => None,
+                Err(_) => {
+                    tracing::debug!(repo_id = id, "git_url left as is: unparseable legacy value");
+                    None
+                }
+            },
+            None if repo.status == cg_core::repo_status::READY => {
+                match cg_indexer::resolve_git_url(path, None) {
+                    Ok(Some(canonical)) => Some((canonical, true)),
+                    Ok(None) => None, // no origin remote (or one without a host)
+                    Err(e) => {
+                        tracing::warn!(repo_id = id, error = %e, "git_url backfill failed");
+                        None
+                    }
+                }
+            }
+            // cloning dirs do not exist yet; failed dirs are unusable
+            None => None,
+        };
+        let Some((canonical, from_origin)) = target else {
+            continue;
+        };
+        match cg_db::repos::get_by_git_url(db, &canonical).await {
+            Ok(Some(owner)) => {
+                if owner.id != id {
+                    tracing::debug!(
+                        repo_id = id,
+                        canonical = %canonical,
+                        "git_url backfill skipped: identity owned by another repo"
+                    );
+                }
+                continue;
+            }
+            Err(e) => {
+                tracing::warn!(repo_id = id, error = %e, "git_url backfill: dedup lookup failed");
+                continue;
+            }
+            Ok(None) => {}
+        }
+        match cg_db::repos::set_git_url(db, id, Some(&canonical)).await {
+            Ok(_) if from_origin => backfilled += 1,
+            Ok(_) => normalized += 1,
+            Err(e) => tracing::warn!(repo_id = id, error = %e, "git_url backfill failed"),
+        }
+    }
+    (backfilled, normalized)
 }
 
 /// Watch one repo; re-indexes changed source files (debounced batches).

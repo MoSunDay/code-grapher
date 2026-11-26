@@ -10,7 +10,8 @@ use serde_json::Value;
 #[derive(Parser)]
 #[command(name = "code-grapher", version, about = "Repository code graph: index, analyze, query")]
 struct Cli {
-    /// Database file (local mode); env TURSO_DATABASE_URL overrides for remote Turso.
+    /// Database file (local commands and `serve`; `serve` falls back to CG_DB_PATH).
+    /// env TURSO_DATABASE_URL overrides for remote Turso.
     #[arg(long, global = true)]
     db: Option<std::path::PathBuf>,
     /// Run against a remote code-grapher daemon instead of embedding.
@@ -115,10 +116,15 @@ async fn dispatch(cli: Cli, db_path: std::path::PathBuf) -> Result<()> {
         return remote_dispatch(r, cli.repo.as_deref(), cli.cmd).await;
     }
     let conn = local::open(&db_path).await?;
-    local_dispatch(conn, cli.repo.as_deref(), cli.cmd).await
+    local_dispatch(conn, cli.db, cli.repo.as_deref(), cli.cmd).await
 }
 
-async fn local_dispatch(conn: libsql::Connection, sel: Option<&str>, cmd: Cmd) -> Result<()> {
+async fn local_dispatch(
+    conn: libsql::Connection,
+    db: Option<std::path::PathBuf>,
+    sel: Option<&str>,
+    cmd: Cmd,
+) -> Result<()> {
     match cmd {
         Cmd::Repo { action } => match action {
             RepoAction::Add { path, name, git_url } => {
@@ -140,9 +146,12 @@ async fn local_dispatch(conn: libsql::Connection, sel: Option<&str>, cmd: Cmd) -
         }
         Cmd::Serve { port, no_watch, no_analyzer } => {
             let cfg = cg_server::state::ServerConfig {
-                db_path: std::path::PathBuf::from(
-                    std::env::var("CG_DB_PATH").unwrap_or_else(|_| "./code-grapher.db".into()),
-                ),
+                // `--db` wins, then CG_DB_PATH, then the shared default
+                db_path: db.unwrap_or_else(|| {
+                    std::path::PathBuf::from(
+                        std::env::var("CG_DB_PATH").unwrap_or_else(|_| "./code-grapher.db".into()),
+                    )
+                }),
                 port,
                 watch: !no_watch,
                 analyzer: !no_analyzer,

@@ -39,7 +39,12 @@ pub fn router(state: AppState) -> Router {
             "/api/features/{repo_id}/{feature_name}/approve",
             post(features::approve),
         )
-        .route("/api/repos/{id}", delete(repos::remove).get(repos::status))
+        .route(
+            "/api/repos/{id}",
+            delete(repos::remove)
+                .get(repos::status)
+                .patch(repos::update_git_url),
+        )
         .route("/api/repos/{id}/index", post(repos::trigger_index))
         .route("/api/repos/{id}/analyze", post(repos::trigger_analyze))
         .route("/api/repos/{id}/files", get(files::list))
