@@ -87,6 +87,10 @@ approve = git merge --no-ff mr/<name> into main (reviewer = merge author)
 - All git invocations run with `GIT_CONFIG_GLOBAL=/dev/null` and
   `GIT_CONFIG_NOSYSTEM=1` and `core.quotepath=false`, so results never depend
   on the invoking machine's config.
+- `git` must be on `PATH` of the cg-server process (minimal images without
+  git fail every feature call with `run git init: ...`); point
+  `CODE_GRAPHER_DATA_DIR` at a persisted volume, the document repos are the
+  only copy of the MR drafts.
 
 ## Feature root resolution
 

@@ -46,6 +46,7 @@
 - `POST /api/features/{repo_id}/{feature_name}/approve` body `{reviewer, note?, expected_tip?}` → `{repo_id, ok:true, merge_commit, mr_commit, changelog}`；执行 `git merge --no-ff mr/<name>` 进 main（reviewer 为 merge 作者）+ 追加 `_changelog/YYYY-MM-DD-<name>-<hash6>.md`；`expected_tip` 与分支 tip 不符或已合并返回 409；冲突时 400（提示先刷新 draft）
 
 写路径（draft/approve）由 cg-feature 内部 `flock(<repo_id>/.lock)` 串行化；约定**每个分区仅一个写者**（即 cg-server 单实例）。读路径只走 git refs（`ls-tree`/`show`），无需锁、永不读到半写状态。
+- 非持久化输入错误 → 400，`error` 为完整错误链 `外层: 原因`（如 `run git init: No such file or directory (os error 2)` 表示运行环境缺 `git`，见 docs/feature-versions.md）
 
 ## Files
 - `GET /api/repos/{id}/files` → `{files:[{id,path,lang,loc,mtime,parsed_at,symbol_count}]}`

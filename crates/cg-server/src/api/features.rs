@@ -234,7 +234,8 @@ where
         .await
         .map_err(internal)?
         .map_err(|error| {
-            let message = error.to_string();
+            // full chain: the outer context alone ("run git init") hides the cause
+            let message = format!("{error:#}");
             if message.contains("not found") {
                 not_found(message)
             } else if message.contains("tip changed") || message.contains("already merged") {

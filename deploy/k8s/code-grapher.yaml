@@ -28,6 +28,8 @@ spec:
           env:
             - name: CG_DB_PATH
               value: /data2/cg-data/code-grapher.db
+            - name: CODE_GRAPHER_DATA_DIR   # 仓库理解的 git 文档库（<root>/<repo_id>/.git），随 data 卷持久化
+              value: /data2/cg-data/feature
             - name: CG_WEB_DIST
               value: /app/web/dist
             - name: OPENCODER_SERVER_URL
