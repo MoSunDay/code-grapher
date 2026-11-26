@@ -1,7 +1,8 @@
 import { ReloadOutlined } from '@ant-design/icons'
 import { Button, Empty, Space, Tabs, Typography } from 'antd'
 import { useState, type ReactNode } from 'react'
-import { useSelectedRepo } from '../../repo/use-repo'
+import { RepoGitUrlModal } from '../../layout/RepoGitUrlModal'
+import { useRepo, useSelectedRepo } from '../../repo/use-repo'
 import { MrTab } from './MrTab'
 import { ViewerTab } from './ViewerTab'
 
@@ -9,14 +10,33 @@ import { ViewerTab } from './ViewerTab'
 export default function FeatureReviewPage(): ReactNode {
   const [tab, setTab] = useState('viewer')
   const [mr, setMr] = useState<string | null>(null)
+  const [gitUrlOpen, setGitUrlOpen] = useState(false)
+  const { loading } = useRepo()
   const repo = useSelectedRepo()
   const featureRepoId = repo?.feature_repo_id ?? null
 
   if (repo === null) {
-    return <Empty description="请先在顶部选择一个仓库" style={{ marginTop: 80 }} />
+    return (
+      <Empty
+        description={loading ? '正在加载仓库列表…' : '请先在顶部选择一个仓库'}
+        style={{ marginTop: 80 }}
+      />
+    )
   }
   if (featureRepoId === null || featureRepoId === '') {
-    return <Empty description="该仓库未配置 Git URL，仓库理解不可用。请在上方仓库切换器中补填 Git URL 重新登记，或选择一个通过 URL 注册的仓库" style={{ marginTop: 80 }} />
+    return (
+      <>
+        <Empty
+          description="该仓库未配置 Git URL，仓库理解不可用。补填 Git URL（或从本地 checkout 自动识别）后即可使用"
+          style={{ marginTop: 80 }}
+        >
+          <Button type="primary" onClick={() => setGitUrlOpen(true)}>
+            补填 Git URL
+          </Button>
+        </Empty>
+        <RepoGitUrlModal repo={repo} open={gitUrlOpen} onClose={() => setGitUrlOpen(false)} />
+      </>
+    )
   }
 
   return (

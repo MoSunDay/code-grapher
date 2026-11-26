@@ -1,10 +1,11 @@
-import { PlusOutlined } from '@ant-design/icons'
+import { EditOutlined, PlusOutlined } from '@ant-design/icons'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { App, Button, Collapse, Form, Input, Modal, Select, Space, Typography } from 'antd'
 import { useState, type ReactNode } from 'react'
 import type { CreateRepoInput, Id, Repo } from '../api/types'
 import { createRepo } from '../api/repos'
 import { useRepo } from '../repo/use-repo'
+import { RepoGitUrlModal } from './RepoGitUrlModal'
 
 interface AddRepoFormValues {
   url?: string
@@ -102,7 +103,10 @@ function AddRepoModal({ open, onClose }: { open: boolean; onClose: () => void })
                   >
                     <Input placeholder="/data2/your-repo（已存在的本地克隆）" />
                   </Form.Item>
-                  <Form.Item name="git_url" label="Git URL（可选，本地模式用于仓库理解身份）">
+                  <Form.Item
+                    name="git_url"
+                    label="Git URL（可选；留空将自动读取本地 checkout 的 origin）"
+                  >
                     <Input placeholder="https://github.com/org/repo" />
                   </Form.Item>
                 </>
@@ -115,15 +119,20 @@ function AddRepoModal({ open, onClose }: { open: boolean; onClose: () => void })
   )
 }
 
-function repoLabel(name: string, status?: string): string {
-  if (status === 'cloning') return `${name}（克隆中…）`
-  if (status === 'failed') return `${name}（克隆失败）`
-  return name
+/** 下拉项文案：无 Git URL（仓库理解不可用）后缀在前，克隆状态后缀在后。 */
+function repoLabel(repo: Repo): string {
+  const noGitUrl =
+    repo.feature_repo_id === null || repo.feature_repo_id === undefined ? '（无 Git URL）' : ''
+  if (repo.status === 'cloning') return `${repo.name}${noGitUrl}（克隆中…）`
+  if (repo.status === 'failed') return `${repo.name}${noGitUrl}（克隆失败）`
+  return `${repo.name}${noGitUrl}`
 }
 
 export function RepoSelector(): ReactNode {
   const { repos, repoId, setRepoId, loading } = useRepo()
   const [open, setOpen] = useState(false)
+  const [gitUrlOpen, setGitUrlOpen] = useState(false)
+  const selectedRepo = repos.find((r) => r.id === repoId) ?? null
   return (
     <Space>
       <Typography.Text type="secondary">仓库</Typography.Text>
@@ -135,12 +144,21 @@ export function RepoSelector(): ReactNode {
         showSearch
         optionFilterProp="label"
         onChange={(value) => setRepoId(value)}
-        options={repos.map((r) => ({ value: r.id, label: repoLabel(r.name, r.status) }))}
+        options={repos.map((r) => ({ value: r.id, label: repoLabel(r) }))}
       />
       <Button icon={<PlusOutlined />} onClick={() => setOpen(true)}>
         添加
       </Button>
+      <Button
+        icon={<EditOutlined />}
+        title="补填 / 修改所选仓库的 Git URL（仓库理解身份）"
+        disabled={selectedRepo === null}
+        onClick={() => setGitUrlOpen(true)}
+      >
+        Git URL
+      </Button>
       <AddRepoModal open={open} onClose={() => setOpen(false)} />
+      <RepoGitUrlModal repo={selectedRepo} open={gitUrlOpen} onClose={() => setGitUrlOpen(false)} />
     </Space>
   )
 }

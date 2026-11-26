@@ -43,10 +43,22 @@ export interface RepoList {
   repos: Repo[]
 }
 
-/** url 模式：服务端后台 git clone + 自动索引；path 模式：注册本地已存在的 checkout */
+/** url 模式：服务端后台 git clone + 自动索引；path 模式：注册本地已存在的 checkout
+ *  （留空 git_url 将自动读取本地 checkout 的 origin） */
 export type CreateRepoInput =
   | { url: string; name?: string }
   | { path: string; name?: string; git_url?: string }
+/** PATCH /repos/{id}：补填/修改 Git URL；auto_detect=true 从本地 checkout 识别 origin；git_url:"" 清空 */
+export interface UpdateRepoGitUrlInput {
+  git_url?: string | null
+  auto_detect?: boolean
+}
+export interface RepoGitUrlResult {
+  repo: Repo
+  feature_repo_id: string | null
+  /** true 表示 URL 来自本地 checkout 的 origin remote */
+  detected?: boolean
+}
 export interface IndexTriggerResult {
   ok?: boolean
   run_id?: Id | null
