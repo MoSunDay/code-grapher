@@ -49,3 +49,39 @@ curl -s -H "$H" -H 'Content-Type: application/json' \
 ```
 
 镜像构建 / 两节点导入 / 回滚镜像与数据快照，见 `/root/k3as-d/cg-build/README.md`。
+
+## 落盘位置（node04）
+
+`/data2/cg-data` 是独立 ZFS 数据集 `rpool/cg-data`（lz4，quota 50G），与系统盘
+`rpool/ROOT/ubuntu_*` 隔离 —— DB 与 feature 文档库再怎么涨也不会挤占 OS 空间。
+
+```sh
+zfs set quota=100G rpool/cg-data              # 调配额
+zfs list -t snapshot rpool/cg-data            # 看快照（迁移时留了 @post-migrate-20261126）
+zfs snapshot rpool/cg-data@before-upgrade     # 大动作前手动来一份，秒级回滚
+```
+
+## 备份
+
+node04 的 root crontab 每天 03:17 跑 `/root/k3as-d/bin/cg-backup.sh`：
+`sqlite3 .backup`（WAL 下也一致）+ `feature/` 打包成
+`/root/k3as-d/backups/cg-daily/cg-<时间戳>.tgz`，保留 7 份，日志
+`/root/k3as-d/backups/cg-backup.log`。恢复：Deployment 缩到 0 → 解包 → 扩回 1。
+
+## 防漂移
+
+```sh
+deploy/k8s/k3as/check-sync.sh                # 仓库 manifest ↔ /root/k3as-d/cg-build 快照
+set -a; . /root/k3as-d/token.env; set +a
+deploy/k8s/k3as/check-sync.sh                # 再加一项：↔ 线上实际对象（子集比对）
+```
+
+退出码非 0 即有漂移。线上对象只比对“我方声明的键值是否原样存在”，apiserver 补的
+默认值（`revisionHistoryLimit`、`dnsPolicy` …）不算漂移。
+
+## 镜像 entrypoint
+
+`/root/k3as-d/cg-build/k3as-entrypoint.sh`（烧进镜像）在 `$CG_DB_PATH` 缺失时才从
+`/app/seed/` 播种。2026-11-27 起加了 WARN 日志 + `.seeded-from-image` 标记，避免
+“数据卷被清空后静默回到构建期索引”；**该改动要等下一次镜像构建才生效**，线上
+`k3as-f59c206` 仍是旧 entrypoint。
