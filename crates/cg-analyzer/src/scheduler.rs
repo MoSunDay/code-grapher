@@ -55,7 +55,12 @@ pub struct TaskSummary {
 }
 
 /// Execute one hidden_calls task: prompt LLM, validate, persist edges.
-pub async fn run_task(conn: &Connection, client: &OpencodeClient, cfg: &AnalyzerConfig, task: &TaskRow) -> Result<TaskSummary> {
+pub async fn run_task(
+    conn: &Connection,
+    client: &OpencodeClient,
+    cfg: &AnalyzerConfig,
+    task: &TaskRow,
+) -> Result<TaskSummary> {
     let symbol_id = task
         .target_symbol_id
         .ok_or_else(|| anyhow::anyhow!("task {} has no target symbol", task.id))?;
@@ -69,7 +74,11 @@ pub async fn run_task(conn: &Connection, client: &OpencodeClient, cfg: &Analyzer
     let ctx = build_context(conn, &sym, &repo.path).await?;
     let prompt = build_prompt(&ctx);
     let reply = client
-        .complete(&format!("cg-hidden-calls:{}", sym.qual_path), &prompt, cfg.request_timeout)
+        .complete(
+            &format!("cg-hidden-calls:{}", sym.qual_path),
+            &prompt,
+            cfg.request_timeout,
+        )
         .await?;
     let calls = parse_reply(&reply);
 
@@ -83,10 +92,11 @@ pub async fn run_task(conn: &Connection, client: &OpencodeClient, cfg: &Analyzer
         } else {
             unresolved += 1;
         }
-        let evidence = c
-            .evidence
-            .clone()
-            .or_else(|| c.file.clone().map(|f| format!("{f}:{}", c.line.unwrap_or(0))));
+        let evidence = c.evidence.clone().or_else(|| {
+            c.file
+                .clone()
+                .map(|f| format!("{f}:{}", c.line.unwrap_or(0)))
+        });
         edges::insert(
             conn,
             task.repo_id,
@@ -119,7 +129,10 @@ async fn unique_symbol_by_name(conn: &Connection, repo_id: i64, name: &str) -> O
     let hits = symbols::search_candidates(conn, repo_id, name, 10)
         .await
         .unwrap_or_default();
-    let exact: Vec<&SymbolRow> = hits.iter().filter(|s| s.name == name || s.qual_path == name).collect();
+    let exact: Vec<&SymbolRow> = hits
+        .iter()
+        .filter(|s| s.name == name || s.qual_path == name)
+        .collect();
     match exact.as_slice() {
         [only] => Some(only.id),
         _ => None,
@@ -128,7 +141,12 @@ async fn unique_symbol_by_name(conn: &Connection, repo_id: i64, name: &str) -> O
 
 /// Long-running daemon loop: claims pending tasks (all repos) and executes
 /// them with bounded concurrency. Stops never; abort the JoinHandle to stop.
-pub fn spawn_scheduler(conn: Connection, client: OpencodeClient, cfg: AnalyzerConfig, concurrency: std::sync::Arc<std::sync::atomic::AtomicUsize>) -> tokio::task::JoinHandle<()> {
+pub fn spawn_scheduler(
+    conn: Connection,
+    client: OpencodeClient,
+    cfg: AnalyzerConfig,
+    concurrency: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut last_logged: Option<usize> = None;
         loop {
@@ -161,7 +179,9 @@ pub fn spawn_scheduler(conn: Connection, client: OpencodeClient, cfg: AnalyzerCo
                         ),
                         Err(e) => {
                             tracing::warn!(task = task.id, error = %e, "analysis failed");
-                            let _ = tasks::fail(&conn, task.id, &format!("{e:#}"), cfg.max_attempts).await;
+                            let _ =
+                                tasks::fail(&conn, task.id, &format!("{e:#}"), cfg.max_attempts)
+                                    .await;
                         }
                     }
                 }));
@@ -198,7 +218,8 @@ pub async fn run_once(
                     Ok(s) => Ok(s),
                     Err(e) => {
                         tracing::warn!(task = task.id, error = %e, "task failed");
-                        let _ = tasks::fail(&conn, task.id, &format!("{e:#}"), cfg.max_attempts).await;
+                        let _ =
+                            tasks::fail(&conn, task.id, &format!("{e:#}"), cfg.max_attempts).await;
                         Err(task.id)
                     }
                 }

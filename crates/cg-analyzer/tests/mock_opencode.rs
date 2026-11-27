@@ -67,7 +67,10 @@ fn content_length(req: &str) -> Option<usize> {
 }
 fn request_line(req: &str) -> (String, String) {
     let mut parts = req.lines().next().unwrap_or("").split(' ');
-    (parts.next().unwrap_or("").into(), parts.next().unwrap_or("").into())
+    (
+        parts.next().unwrap_or("").into(),
+        parts.next().unwrap_or("").into(),
+    )
 }
 fn body_text(req: &str) -> String {
     match header_end(req) {
@@ -106,12 +109,17 @@ fn route(method: &str, path: &str, body: &str, prompts: &AtomicUsize) -> String 
 }
 
 fn body_target_fn(body: &str) -> String {
-    body.split("TARGET FUNCTION: `").nth(1).and_then(|s| s.split('`').next()).unwrap_or("").to_string()
+    body.split("TARGET FUNCTION: `")
+        .nth(1)
+        .and_then(|s| s.split('`').next())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn fixture_reply(target: &str) -> String {
     if target.ends_with("::main") || target == "main" {
-        r#"[{"callee_name":"helper","kind":"callback","confidence":0.9,"evidence":"f = helper"}]"#.into()
+        r#"[{"callee_name":"helper","kind":"callback","confidence":0.9,"evidence":"f = helper"}]"#
+            .into()
     } else {
         "[]".into()
     }
@@ -136,7 +144,9 @@ pub fn main() {
         .await
         .unwrap();
     let noop = |_p: cg_indexer::IndexProgress| {};
-    cg_indexer::index_repo(&db, &repo, false, "test", noop).await.unwrap();
+    cg_indexer::index_repo(&db, &repo, false, "test", noop)
+        .await
+        .unwrap();
 
     // analyzer against mock
     let port = pick_port().await;
@@ -152,23 +162,47 @@ pub fn main() {
     assert_eq!(summaries.len(), 2, "main + helper analyzed: {summaries:?}");
 
     // llm edge persisted and resolved
-    let (total, syms) = symbols::list(&db, repo.id, &symbols::SymbolFilter {
-        kind: Some(SymbolKind::Function), q: None, file_id: None, limit: 10, offset: 0 }).await.unwrap();
+    let (total, syms) = symbols::list(
+        &db,
+        repo.id,
+        &symbols::SymbolFilter {
+            kind: Some(SymbolKind::Function),
+            q: None,
+            file_id: None,
+            limit: 10,
+            offset: 0,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(total, 2);
     let main_id = syms.iter().find(|s| s.name == "main").unwrap().id;
     let helper_id = syms.iter().find(|s| s.name == "helper").unwrap().id;
     let callees = edges::for_caller(&db, main_id).await.unwrap();
     let llm_cb = callees
         .iter()
-        .find(|e| e.source == cg_core::model::EdgeSource::Llm && e.kind == cg_core::model::EdgeKind::Callback)
+        .find(|e| {
+            e.source == cg_core::model::EdgeSource::Llm
+                && e.kind == cg_core::model::EdgeKind::Callback
+        })
         .expect("llm callback edge stored");
-    assert_eq!(llm_cb.callee_id, Some(helper_id), "unique-name validation binds callee");
+    assert_eq!(
+        llm_cb.callee_id,
+        Some(helper_id),
+        "unique-name validation binds callee"
+    );
     // ast edges still there
-    assert!(callees.iter().any(|e| e.source == cg_core::model::EdgeSource::Ast && e.kind == cg_core::model::EdgeKind::Macro));
+    assert!(callees
+        .iter()
+        .any(|e| e.source == cg_core::model::EdgeSource::Ast
+            && e.kind == cg_core::model::EdgeKind::Macro));
 
     // tasks all done
     let listed = tasks::list(&db, repo.id, None, 10).await.unwrap();
-    assert!(listed.iter().all(|t| t.status.as_str() == "done"), "{listed:?}");
+    assert!(
+        listed.iter().all(|t| t.status.as_str() == "done"),
+        "{listed:?}"
+    );
 }
 
 async fn pick_port() -> u16 {

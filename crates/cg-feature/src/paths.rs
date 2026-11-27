@@ -22,7 +22,10 @@ pub fn resolve_feature_root(override_root: Option<&Path>) -> Result<PathBuf> {
     resolve_feature_root_with(override_root, |key| env::var_os(key))
 }
 
-pub(crate) fn resolve_feature_root_with<F>(override_root: Option<&Path>, get_env: F) -> Result<PathBuf>
+pub(crate) fn resolve_feature_root_with<F>(
+    override_root: Option<&Path>,
+    get_env: F,
+) -> Result<PathBuf>
 where
     F: Fn(&str) -> Option<OsString>,
 {
@@ -53,7 +56,9 @@ fn non_empty(value: Option<OsString>) -> Option<OsString> {
 /// Validate a repo_id: 64 lowercase hex characters, no separators.
 pub fn validate_repo_id(repo_id: &str) -> Result<()> {
     let valid = repo_id.len() == REPO_ID_LEN
-        && repo_id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        && repo_id
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
     if !valid {
         bail!("repo_id must be {REPO_ID_LEN} lowercase hex characters");
     }
@@ -90,9 +95,7 @@ pub fn validate_rel_path(path: &str) -> Result<()> {
     check_rel_path(path)?;
     let head = path.split('/').next().unwrap_or_default();
     if head == CHANGELOG_DIR {
-        bail!(
-            "path must not enter the reserved {CHANGELOG_DIR} namespace, got {path:?}"
-        );
+        bail!("path must not enter the reserved {CHANGELOG_DIR} namespace, got {path:?}");
     }
     Ok(())
 }
@@ -162,7 +165,11 @@ pub fn ensure_dir_checked(root: &Path, dir: &Path) -> Result<()> {
         canonical_root.join(dir)
     };
     let mut current = canonical_root.clone();
-    for component in target.strip_prefix(&canonical_root).unwrap_or(&target).components() {
+    for component in target
+        .strip_prefix(&canonical_root)
+        .unwrap_or(&target)
+        .components()
+    {
         current.push(component);
         match fs::symlink_metadata(&current) {
             Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -204,7 +211,11 @@ pub fn checked_path(root: &Path, path: &Path) -> Result<PathBuf> {
         canonical_root.join(path)
     };
     let mut current = canonical_root.clone();
-    for component in target.strip_prefix(&canonical_root).unwrap_or(&target).components() {
+    for component in target
+        .strip_prefix(&canonical_root)
+        .unwrap_or(&target)
+        .components()
+    {
         current.push(component);
         if let Ok(metadata) = fs::symlink_metadata(&current) {
             if metadata.file_type().is_symlink() {

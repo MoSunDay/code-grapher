@@ -35,6 +35,19 @@ pub fn lang_for_path(path: &Path) -> Option<Lang> {
 
 /// Directory names skipped while scanning any repository.
 pub const SKIP_DIRS: &[&str] = &[
-    ".git", "target", "node_modules", "dist", "build", "out", ".venv", "venv", "__pycache__",
-    ".idea", ".vscode", ".next", ".turbo", "coverage", ".cache",
+    ".git",
+    "target",
+    "node_modules",
+    "dist",
+    "build",
+    "out",
+    ".venv",
+    "venv",
+    "__pycache__",
+    ".idea",
+    ".vscode",
+    ".next",
+    ".turbo",
+    "coverage",
+    ".cache",
 ];

@@ -50,6 +50,27 @@
               {
                 "name": "RUST_LOG",
                 "value": "info,cg_server=debug"
+              },
+              {
+                "name": "CODE_GRAPHER_DATA_DIR",
+                "value": "/data/cg-data/feature"
+              },
+              {
+                "name": "OPENCODER_SERVER_URL",
+                "value": "http://10.244.0.1:18081"
+              },
+              {
+                "name": "OPENCODER_API_KEY",
+                "valueFrom": {
+                  "secretKeyRef": {
+                    "name": "opencode-creds",
+                    "key": "OPENCODER_API_KEY"
+                  }
+                }
+              },
+              {
+                "name": "CG_LLM_MODEL",
+                "value": "ollama/qwen3:32b-ctx6k"
               }
             ],
             "ports": [

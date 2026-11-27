@@ -45,7 +45,11 @@ fn git_expect(repo: &Path, args: &[&str]) -> Result<Output> {
 }
 
 fn identity_env(cmd: &mut Command, author: &str) {
-    let name = if author.is_empty() { DEFAULT_AUTHOR } else { author };
+    let name = if author.is_empty() {
+        DEFAULT_AUTHOR
+    } else {
+        author
+    };
     let email = if author.is_empty() {
         DEFAULT_EMAIL.to_string()
     } else {
@@ -165,6 +169,13 @@ pub fn stage_all(repo: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Stage one repository-relative path (`git add --all -- <path>`); works for
+/// new, modified and deleted files inside the worktree.
+pub fn stage_path(repo: &Path, path: &str) -> Result<()> {
+    git_expect(repo, &["add", "--all", "--", path])?;
+    Ok(())
+}
+
 /// True when nothing is staged (`git diff --cached --quiet`: exit 1 means
 /// differences exist, other non-zero codes are real errors).
 pub fn staged_is_empty(repo: &Path) -> Result<bool> {
@@ -232,7 +243,12 @@ pub fn is_ancestor(repo: &Path, a: &str, b: &str) -> Result<bool> {
 pub fn ahead_behind(repo: &Path, left: &str, right: &str) -> Result<(usize, usize)> {
     let out = git_expect(
         repo,
-        &["rev-list", "--left-right", "--count", &format!("{left}...{right}")],
+        &[
+            "rev-list",
+            "--left-right",
+            "--count",
+            &format!("{left}...{right}"),
+        ],
     )?;
     let text = String::from_utf8_lossy(&out.stdout);
     let mut parts = text.split_whitespace().map(|n| n.parse::<usize>());

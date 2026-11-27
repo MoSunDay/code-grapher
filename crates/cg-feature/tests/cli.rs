@@ -46,7 +46,11 @@ fn draft_mrs_tree_cat_approve_changelog_roundtrip() {
     write_source(&dir, "ast/index.json", "{}\n");
 
     let out = run(&dir, &["draft", URL, "CLI功能", &src_arg(&dir)]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("DRAFT "));
 
     // identical refresh is NOOP
@@ -65,7 +69,10 @@ fn draft_mrs_tree_cat_approve_changelog_roundtrip() {
     assert!(text.contains("docs/CLI功能/overview.md\tdraft"), "{text}");
     assert!(text.contains("docs/CLI功能/ast/index.json"), "{text}");
 
-    let out = run(&dir, &["cat", URL, "docs/CLI功能/overview.md", "--mr", "CLI功能"]);
+    let out = run(
+        &dir,
+        &["cat", URL, "docs/CLI功能/overview.md", "--mr", "CLI功能"],
+    );
     assert!(out.status.success());
     assert_eq!(String::from_utf8_lossy(&out.stdout), "# 概览\n");
 
@@ -74,7 +81,11 @@ fn draft_mrs_tree_cat_approve_changelog_roundtrip() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("overview.md"));
 
     let out = run(&dir, &["approve", URL, "CLI功能", "--reviewer", "alice"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).starts_with("MERGED "));
 
     // main tree now stable; cat without --mr works
@@ -91,7 +102,16 @@ fn draft_mrs_tree_cat_approve_changelog_roundtrip() {
 fn expected_feature_name_guard_fails() {
     let dir = TempDir::new().unwrap();
     write_source(&dir, "a.md", "x\n");
-    let out = run(&dir, &["draft", URL, "name-a", &src_arg(&dir), "--expected-feature-name=name-b"]);
+    let out = run(
+        &dir,
+        &[
+            "draft",
+            URL,
+            "name-a",
+            &src_arg(&dir),
+            "--expected-feature-name=name-b",
+        ],
+    );
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("mismatch"));
 }

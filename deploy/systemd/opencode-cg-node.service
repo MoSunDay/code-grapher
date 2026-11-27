@@ -1,0 +1,51 @@
+# opencoder fleet — execution node for code-grapher (local ollama qwen3:32b).
+#
+# opencode-cg-node.service connects to the control plane started by opencode-cg.service
+# (http://127.0.0.1:18081) and registers as an execution node: the LLM turns run here,
+# not on the control plane (which answers 503 until a node is online + ready).
+#
+# Startup race: if the node comes up before the control plane is listening, the journal
+# shows an initial `Connection refused` line — harmless, it reconnects on its own.
+#
+# Model/provider come from ~/.opencoder/config.json under HOME=/data2/cg-llm, i.e.
+# /data2/cg-llm/.opencoder/config.json (ollama qwen3:32b at http://127.0.0.1:11434/v1).
+#
+# Install: see opencode-cg.service (both units go in together; the control plane's
+# Wants=/Requires=/PartOf= start and stop this one with it).
+#
+# /data2/cg-llm/token.env defines OPENCODER_SERVER_TOKEN (same value as the control
+# plane); ${OPENCODER_SERVER_TOKEN} below is expanded by systemd from that file.
+# Never commit the token.
+#
+# `opencode daemon --server` is not an option any more: it only prints
+# "daemon --server has moved to the dedicated server binary".
+#
+# Ad hoc alternative — transient unit (verified on the host; start the control plane
+# first, same systemd-run pattern as in opencode-cg.service):
+#   systemd-run --unit=oc-cg-node --uid=oc-cg --gid=oc-cg \
+#     -p EnvironmentFile=/data2/cg-llm/token.env -p Environment=HOME=/data2/cg-llm \
+#     -p WorkingDirectory=/data2/cg-llm -p Restart=on-failure -p RestartSec=3 \
+#     /usr/local/bin/opencoder-agent --remote http://127.0.0.1:18081 \
+#     --token '${OPENCODER_SERVER_TOKEN}' --name cg-llm --workdir /data2/cg-llm run
+#   systemctl stop oc-cg-node oc-cg-server   # when done
+
+[Unit]
+Description=opencoder execution node for code-grapher (local ollama qwen3:32b)
+Requires=opencode-cg.service
+After=opencode-cg.service network-online.target
+PartOf=opencode-cg.service
+Wants=network-online.target
+
+[Service]
+User=oc-cg
+Group=oc-cg
+Type=simple
+EnvironmentFile=/data2/cg-llm/token.env
+Environment=HOME=/data2/cg-llm
+WorkingDirectory=/data2/cg-llm
+ExecStart=/usr/local/bin/opencoder-agent --remote http://127.0.0.1:18081 --token ${OPENCODER_SERVER_TOKEN} --name cg-llm --workdir /data2/cg-llm run
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

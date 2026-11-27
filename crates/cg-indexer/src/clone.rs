@@ -24,7 +24,10 @@ pub fn sanitize_repo_name(raw: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('-').to_string();
-    let stripped = trimmed.strip_prefix('.').map(str::to_string).unwrap_or(trimmed);
+    let stripped = trimmed
+        .strip_prefix('.')
+        .map(str::to_string)
+        .unwrap_or(trimmed);
     let name = stripped.trim_matches('-').trim_end_matches('.');
     if name.is_empty() {
         "repo".into()
@@ -59,10 +62,12 @@ fn clone_timeout_secs() -> Option<u64> {
 /// cancelled/timed-out future reaps the git process instead of leaking it.
 pub async fn run_clone(url: &str, dir: &Path) -> Result<()> {
     if dir.exists() {
-        std::fs::remove_dir_all(dir).with_context(|| format!("clear stale clone dir {}", dir.display()))?;
+        std::fs::remove_dir_all(dir)
+            .with_context(|| format!("clear stale clone dir {}", dir.display()))?;
     }
     if let Some(parent) = dir.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create clones root {}", parent.display()))?;
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("create clones root {}", parent.display()))?;
     }
     let child = tokio::process::Command::new("git")
         .arg("clone")
@@ -86,7 +91,10 @@ pub async fn run_clone(url: &str, dir: &Path) -> Result<()> {
                 bail!("git clone {url} timed out after {secs}s (CG_CLONE_TIMEOUT)");
             }
         },
-        None => child.wait_with_output().await.with_context(|| format!("git clone {url}"))?,
+        None => child
+            .wait_with_output()
+            .await
+            .with_context(|| format!("git clone {url}"))?,
     };
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -153,7 +161,9 @@ mod tests {
         git_ok(&origin, &["commit", "--quiet", "-m", "init"]);
 
         let dir = derive_clone_dir(&target_root, "example.com/org/origin");
-        run_clone(origin.to_str().unwrap(), &dir).await.expect("clone ok");
+        run_clone(origin.to_str().unwrap(), &dir)
+            .await
+            .expect("clone ok");
         assert!(dir.join(".git").exists());
         assert!(dir.join("README.md").exists());
 

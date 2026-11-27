@@ -19,8 +19,16 @@ fn parses_sample_fixture() {
     let out = parse(Lang::Rust, src).expect("parse");
 
     let k = kinds(&out.symbols);
-    assert_eq!(k[&SymbolKind::Function], 7, "main, abs_diff, apply, run_all, nested, hidden, inner");
-    assert_eq!(k[&SymbolKind::Method], 6, "fmt, new, norm, distance, draw, desc");
+    assert_eq!(
+        k[&SymbolKind::Function],
+        7,
+        "main, abs_diff, apply, run_all, nested, hidden, inner"
+    );
+    assert_eq!(
+        k[&SymbolKind::Method],
+        6,
+        "fmt, new, norm, distance, draw, desc"
+    );
     assert_eq!(k[&SymbolKind::Closure], 2, "handler, add");
     assert_eq!(k[&SymbolKind::Struct], 1);
     assert_eq!(k[&SymbolKind::Enum], 1);
@@ -34,7 +42,10 @@ fn parses_sample_fixture() {
 
     // qualified paths
     let quals: Vec<&str> = out.symbols.iter().map(|s| s.qual_path.as_str()).collect();
-    assert!(quals.contains(&"Point::new"), "impl-scoped method: {quals:?}");
+    assert!(
+        quals.contains(&"Point::new"),
+        "impl-scoped method: {quals:?}"
+    );
     assert!(quals.contains(&"fmt::Display for Point::fmt"));
     assert!(quals.contains(&"inner_mod::hidden"));
     assert!(quals.contains(&"Drawable::desc"));
@@ -50,7 +61,11 @@ fn parses_sample_fixture() {
     // visibility
     let pt = out.symbols.iter().find(|s| s.name == "Point").unwrap();
     assert!(pt.is_pub);
-    let nd = out.symbols.iter().find(|s| s.qual_path == "Point::norm").unwrap();
+    let nd = out
+        .symbols
+        .iter()
+        .find(|s| s.qual_path == "Point::norm")
+        .unwrap();
     assert!(!nd.is_pub);
 
     // calls attributed correctly
@@ -64,12 +79,26 @@ fn parses_sample_fixture() {
     assert!(find_calls("main", "vec", EdgeKind::Macro));
     assert!(find_calls("main", "square", EdgeKind::Macro));
     assert!(find_calls("main", "format_args", EdgeKind::Macro));
-    assert!(find_calls("main", "abs_diff", EdgeKind::Callback), "ident passed as arg");
-    assert!(find_calls("main", "abs_diff", EdgeKind::Callback), "&ident passed as arg");
+    assert!(
+        find_calls("main", "abs_diff", EdgeKind::Callback),
+        "ident passed as arg"
+    );
+    assert!(
+        find_calls("main", "abs_diff", EdgeKind::Callback),
+        "&ident passed as arg"
+    );
     assert!(find_calls("Point::norm", "handler", EdgeKind::DirectFn));
-    assert!(find_calls("Point::distance", "abs_diff", EdgeKind::DirectFn));
+    assert!(find_calls(
+        "Point::distance",
+        "abs_diff",
+        EdgeKind::DirectFn
+    ));
     assert!(find_calls("nested", "inner", EdgeKind::DirectFn));
-    assert!(find_calls("fmt::Display for Point::fmt", "write", EdgeKind::Macro));
+    assert!(find_calls(
+        "fmt::Display for Point::fmt",
+        "write",
+        EdgeKind::Macro
+    ));
     // closure value called as a local: attributed to main
     assert!(find_calls("main", "add", EdgeKind::DirectFn));
     let add_qual = out

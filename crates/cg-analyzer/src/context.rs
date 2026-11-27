@@ -9,7 +9,11 @@ use libsql::Connection;
 /// Lines of context shown around the function.
 const CONTEXT_PAD: i64 = 15;
 
-pub async fn build_context(conn: &Connection, sym: &SymbolRow, repo_path: &str) -> Result<FnContext> {
+pub async fn build_context(
+    conn: &Connection,
+    sym: &SymbolRow,
+    repo_path: &str,
+) -> Result<FnContext> {
     let file_path = sym
         .file_path
         .clone()
@@ -50,7 +54,10 @@ async fn collect_candidates(conn: &Connection, sym: &SymbolRow) -> Vec<SymbolRow
         .map(|e| e.callee_name)
         .collect::<Vec<_>>();
     for name in unresolved.iter().take(10) {
-        for c in symbols::search_candidates(conn, sym.repo_id, name, 5).await.unwrap_or_default() {
+        for c in symbols::search_candidates(conn, sym.repo_id, name, 5)
+            .await
+            .unwrap_or_default()
+        {
             if !seen.contains(&c.qual_path) {
                 seen.push(c.qual_path.clone());
                 out.push(c);
@@ -59,7 +66,10 @@ async fn collect_candidates(conn: &Connection, sym: &SymbolRow) -> Vec<SymbolRow
     }
 
     for token in name_tokens(&sym.name).into_iter().take(4) {
-        for c in symbols::search_candidates(conn, sym.repo_id, &token, 10).await.unwrap_or_default() {
+        for c in symbols::search_candidates(conn, sym.repo_id, &token, 10)
+            .await
+            .unwrap_or_default()
+        {
             if !seen.contains(&c.qual_path) && out.len() < 40 {
                 seen.push(c.qual_path.clone());
                 out.push(c);

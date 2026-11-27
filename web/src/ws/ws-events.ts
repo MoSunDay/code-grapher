@@ -1,4 +1,4 @@
-import type { Id, WsEvent } from '../api/types'
+import type { DocOutcome, DocStage, Id, WsEvent } from '../api/types'
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null
 
@@ -12,6 +12,24 @@ function asNum(v: unknown): number | null {
 
 function asStr(v: unknown, fallback = ''): string {
   return typeof v === 'string' ? v : fallback
+}
+
+/** 后端 Option<String> 字段：非字符串一律视为 null */
+function asStrOrNull(v: unknown): string | null {
+  return typeof v === 'string' ? v : null
+}
+
+function isDocStage(v: unknown): v is DocStage {
+  return v === 'digest' || v === 'generate' || v === 'write' || v === 'queued'
+}
+
+/** stage 非事件必需字段：未知/缺失时退回 queued，进度 done/total/message 仍可用 */
+function asDocStage(v: unknown): DocStage {
+  return isDocStage(v) ? v : 'queued'
+}
+
+function asDocOutcome(v: unknown): DocOutcome | null {
+  return v === 'draft' || v === 'noop' ? v : null
 }
 
 export function wsEventsUrl(): string {
@@ -106,6 +124,50 @@ export function parseWsEvent(raw: unknown): WsEvent | null {
       const error = asStr(raw.error)
       if (repoId === null || error === '') return null
       return { type: 'index_failed', repo_id: repoId, run_id: runId, error }
+    }
+    case 'doc_progress': {
+      const repoId = asId(raw.repo_id)
+      const featureRepoId = asStr(raw.feature_repo_id)
+      const done = asNum(raw.done)
+      const total = asNum(raw.total)
+      if (repoId === null || featureRepoId === '' || done === null || total === null) return null
+      return {
+        type: 'doc_progress',
+        repo_id: repoId,
+        feature_repo_id: featureRepoId,
+        stage: asDocStage(raw.stage),
+        doc: asStr(raw.doc),
+        done,
+        total,
+        message: asStr(raw.message),
+      }
+    }
+    case 'doc_done': {
+      const repoId = asId(raw.repo_id)
+      const featureRepoId = asStr(raw.feature_repo_id)
+      const outcome = asDocOutcome(raw.outcome)
+      const files = asNum(raw.files)
+      if (repoId === null || featureRepoId === '' || outcome === null || files === null) {
+        return null
+      }
+      return {
+        type: 'doc_done',
+        repo_id: repoId,
+        feature_repo_id: featureRepoId,
+        feature: asStr(raw.feature),
+        outcome,
+        files,
+        commit: asStrOrNull(raw.commit),
+        model: asStrOrNull(raw.model),
+        duration_ms: asNum(raw.duration_ms) ?? 0,
+      }
+    }
+    case 'doc_failed': {
+      const repoId = asId(raw.repo_id)
+      const featureRepoId = asStr(raw.feature_repo_id)
+      const error = asStr(raw.error)
+      if (repoId === null || featureRepoId === '' || error === '') return null
+      return { type: 'doc_failed', repo_id: repoId, feature_repo_id: featureRepoId, error }
     }
     default:
       return null

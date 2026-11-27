@@ -7,7 +7,10 @@ use axum::Json;
 use cg_db::{files, repos};
 use serde::Deserialize;
 
-pub async fn list(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<serde_json::Value>, StatusCode> {
+pub async fn list(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let list = files::list(&state.db, id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
@@ -34,7 +37,9 @@ pub async fn content(
         .ok_or(StatusCode::NOT_FOUND)?;
 
     // read from disk with a path-traversal guard
-    let root = std::path::Path::new(&repo.path).canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
+    let root = std::path::Path::new(&repo.path)
+        .canonicalize()
+        .map_err(|_| StatusCode::NOT_FOUND)?;
     let abs = root.join(&file.path);
     let canonical = abs.canonicalize().map_err(|_| StatusCode::NOT_FOUND)?;
     if !canonical.starts_with(&root) {
@@ -43,5 +48,7 @@ pub async fn content(
     let content = tokio::fs::read_to_string(&canonical)
         .await
         .map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok(Json(serde_json::json!({ "file": file, "content": content })))
+    Ok(Json(
+        serde_json::json!({ "file": file, "content": content }),
+    ))
 }

@@ -8,7 +8,11 @@ use clap::{Parser, Subcommand};
 use serde_json::Value;
 
 #[derive(Parser)]
-#[command(name = "code-grapher", version, about = "Repository code graph: index, analyze, query")]
+#[command(
+    name = "code-grapher",
+    version,
+    about = "Repository code graph: index, analyze, query"
+)]
 struct Cli {
     /// Database file (local commands and `serve`; `serve` falls back to CG_DB_PATH).
     /// env TURSO_DATABASE_URL overrides for remote Turso.
@@ -47,6 +51,8 @@ enum Cmd {
     },
     /// Watch for file changes and re-index (no HTTP server).
     Watch,
+    /// Generate repository-understanding documents into the feature MR draft.
+    Understand,
     /// Run LLM hidden-call analysis for pending tasks.
     Analyze {
         #[arg(long, default_value = "20")]
@@ -74,7 +80,9 @@ enum RepoAction {
         git_url: Option<String>,
     },
     List,
-    Remove { target: String },
+    Remove {
+        target: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -86,7 +94,9 @@ enum QueryCmd {
         #[arg(long)]
         q: Option<String>,
     },
-    Calls { symbol_id: i64 },
+    Calls {
+        symbol_id: i64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -127,8 +137,13 @@ async fn local_dispatch(
 ) -> Result<()> {
     match cmd {
         Cmd::Repo { action } => match action {
-            RepoAction::Add { path, name, git_url } => {
-                let repo = local::add_repo(&conn, &path, name.as_deref(), git_url.as_deref()).await?;
+            RepoAction::Add {
+                path,
+                name,
+                git_url,
+            } => {
+                let repo =
+                    local::add_repo(&conn, &path, name.as_deref(), git_url.as_deref()).await?;
                 print_json(serde_json::to_value(&repo)?)
             }
             RepoAction::List => print_json(serde_json::to_value(cg_db::repos::list(&conn).await?)?),
@@ -144,7 +159,16 @@ async fn local_dispatch(
             let outcome = local::index(&conn, &repo, full).await?;
             print_json(serde_json::to_value(&outcome)?)
         }
-        Cmd::Serve { port, no_watch, no_analyzer } => {
+        Cmd::Understand => {
+            let repo = local::resolve_repo(&conn, sel).await?;
+            let feature_root = cg_server::state::default_feature_root();
+            print_json(local::understand(&conn, &repo, &feature_root).await?)
+        }
+        Cmd::Serve {
+            port,
+            no_watch,
+            no_analyzer,
+        } => {
             let cfg = cg_server::state::ServerConfig {
                 // `--db` wins, then CG_DB_PATH, then the shared default
                 db_path: db.unwrap_or_else(|| {
@@ -173,10 +197,12 @@ async fn local_dispatch(
             let repo = local::resolve_repo(&conn, sel).await?;
             match what {
                 QueryCmd::Files => print_json(local::query_files(&conn, &repo).await?),
-                QueryCmd::Symbols { kind, q } => {
-                    print_json(local::query_symbols(&conn, &repo, kind.as_deref(), q.as_deref()).await?)
+                QueryCmd::Symbols { kind, q } => print_json(
+                    local::query_symbols(&conn, &repo, kind.as_deref(), q.as_deref()).await?,
+                ),
+                QueryCmd::Calls { symbol_id } => {
+                    print_json(local::query_calls(&conn, &repo, symbol_id).await?)
                 }
-                QueryCmd::Calls { symbol_id } => print_json(local::query_calls(&conn, &repo, symbol_id).await?),
             }
         }
         Cmd::File { action } => match action {
@@ -191,9 +217,14 @@ async fn local_dispatch(
 async fn remote_dispatch(r: remote::Remote, sel: Option<&str>, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Repo { action } => match action {
-            RepoAction::Add { path, name, git_url } => {
-                print_json(r.add_repo(&path, name.as_deref(), git_url.as_deref()).await?)
-            }
+            RepoAction::Add {
+                path,
+                name,
+                git_url,
+            } => print_json(
+                r.add_repo(&path, name.as_deref(), git_url.as_deref())
+                    .await?,
+            ),
             RepoAction::List => print_json(r.list_repos().await?),
             RepoAction::Remove { target } => {
                 let id = r.repo_id(Some(&target)).await?;
@@ -204,8 +235,13 @@ async fn remote_dispatch(r: remote::Remote, sel: Option<&str>, cmd: Cmd) -> Resu
             let id = r.repo_id(sel).await?;
             print_json(r.index(id, full).await?)
         }
-        Cmd::Serve { .. } => Err(anyhow!("`serve` starts the daemon locally; do not pass --server")),
-        Cmd::Watch => Err(anyhow!("`watch` runs locally; connect to the daemon API instead")),
+        Cmd::Understand => print_json(r.understand(sel).await?),
+        Cmd::Serve { .. } => Err(anyhow!(
+            "`serve` starts the daemon locally; do not pass --server"
+        )),
+        Cmd::Watch => Err(anyhow!(
+            "`watch` runs locally; connect to the daemon API instead"
+        )),
         Cmd::Analyze { .. } => {
             let id = r.repo_id(sel).await?;
             print_json(r.analyze(id).await?)
@@ -214,7 +250,9 @@ async fn remote_dispatch(r: remote::Remote, sel: Option<&str>, cmd: Cmd) -> Resu
             let id = r.repo_id(sel).await?;
             match what {
                 QueryCmd::Files => print_json(r.files(id).await?),
-                QueryCmd::Symbols { kind, q } => print_json(r.symbols(id, kind.as_deref(), q.as_deref()).await?),
+                QueryCmd::Symbols { kind, q } => {
+                    print_json(r.symbols(id, kind.as_deref(), q.as_deref()).await?)
+                }
                 QueryCmd::Calls { symbol_id } => print_json(r.calls(symbol_id).await?),
             }
         }

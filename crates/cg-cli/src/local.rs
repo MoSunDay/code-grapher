@@ -170,3 +170,20 @@ pub async fn watch(conn: Connection, repo: Repo) -> Result<()> {
         }
     }
 }
+
+/// Generate understanding documents and mirror them onto the feature draft.
+pub async fn understand(
+    conn: &Connection,
+    repo: &Repo,
+    feature_root: &std::path::Path,
+) -> Result<serde_json::Value> {
+    let client = cg_analyzer::OpencodeClient::from_env();
+    let cfg = cg_analyzer::understanding::DocConfig::from_env();
+    let progress = |p: cg_analyzer::understanding::DocProgress| {
+        eprintln!("[{}/{}] {} {}", p.done, p.total, p.stage, p.message);
+    };
+    let result =
+        cg_analyzer::understanding::generate(conn, repo, feature_root, &client, &cfg, progress)
+            .await?;
+    Ok(serde_json::to_value(result)?)
+}

@@ -1,0 +1,20 @@
+[Unit]
+Description=code-grapher opencode control plane forwarder for pods (systemd-socket-proxyd)
+Documentation=file:///root/code-grapher/deploy/k8s/k3as/README.md
+Requires=opencode-cg.service
+After=opencode-cg.service network-online.target
+Wants=network-online.target
+
+[Service]
+# Plain TCP forwarding keeps HTTP and WebSocket untouched; the Bearer token still comes from the pod.
+ExecStart=/lib/systemd/systemd-socket-proxyd --exit-idle-time=600 127.0.0.1:18081
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

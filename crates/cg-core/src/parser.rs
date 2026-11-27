@@ -51,7 +51,8 @@ fn text<'a>(node: Node, src: &'a str) -> &'a str {
 }
 
 fn is_public(node: Node) -> bool {
-    node.child(0).is_some_and(|first| first.kind() == "visibility_modifier")
+    node.child(0)
+        .is_some_and(|first| first.kind() == "visibility_modifier")
 }
 
 /// Walker accumulator (kept flat & explicit).
@@ -75,7 +76,14 @@ impl Walk {
         }
     }
 
-    fn push_symbol(&mut self, kind: SymbolKind, name: String, start: i64, end: i64, is_pub: bool) -> String {
+    fn push_symbol(
+        &mut self,
+        kind: SymbolKind,
+        name: String,
+        start: i64,
+        end: i64,
+        is_pub: bool,
+    ) -> String {
         let qual = format!("{}{}", self.prefix(), name);
         self.symbols.push(ParsedSymbol {
             kind,
@@ -119,8 +127,18 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
                 .child_by_field_name("name")
                 .map(|n| text(n, src).to_string())
                 .unwrap_or_else(|| "<anon>".into());
-            let kind = if w.in_impl || w.in_trait { SymbolKind::Method } else { SymbolKind::Function };
-            let qual = w.push_symbol(kind, name, line_of(node), end_line_of(node), is_public(node));
+            let kind = if w.in_impl || w.in_trait {
+                SymbolKind::Method
+            } else {
+                SymbolKind::Function
+            };
+            let qual = w.push_symbol(
+                kind,
+                name,
+                line_of(node),
+                end_line_of(node),
+                is_public(node),
+            );
             let prev_fn = w.current_fn.replace(qual.clone());
             w.descend(qual, |w| walk_children(node, src, w));
             w.current_fn = prev_fn;
@@ -128,7 +146,13 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
         "closure_expression" => {
             let pos = node.start_position();
             let name = format!("closure@{}:{}", pos.row + 1, pos.column + 1);
-            let qual = w.push_symbol(SymbolKind::Closure, name, line_of(node), end_line_of(node), false);
+            let qual = w.push_symbol(
+                SymbolKind::Closure,
+                name,
+                line_of(node),
+                end_line_of(node),
+                false,
+            );
             let prev_fn = w.current_fn.replace(qual.clone());
             w.descend(qual, |w| walk_children(node, src, w));
             w.current_fn = prev_fn;
@@ -142,7 +166,13 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
             };
             if let Some(name_node) = node.child_by_field_name("name") {
                 let name = text(name_node, src).to_string();
-                let qual = w.push_symbol(kind, name, line_of(node), end_line_of(node), is_public(node));
+                let qual = w.push_symbol(
+                    kind,
+                    name,
+                    line_of(node),
+                    end_line_of(node),
+                    is_public(node),
+                );
                 if node.kind() == "trait_item" {
                     let prev = w.in_trait;
                     w.in_trait = true;
@@ -155,14 +185,26 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
         }
         "const_item" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                w.push_symbol(SymbolKind::Const, text(name_node, src).to_string(), line_of(node), end_line_of(node), is_public(node));
+                w.push_symbol(
+                    SymbolKind::Const,
+                    text(name_node, src).to_string(),
+                    line_of(node),
+                    end_line_of(node),
+                    is_public(node),
+                );
             }
             // const initialisers may contain closures/calls
             walk_children(node, src, w);
         }
         "static_item" => {
             if let Some(name_node) = node.child_by_field_name("name") {
-                w.push_symbol(SymbolKind::Static, text(name_node, src).to_string(), line_of(node), end_line_of(node), is_public(node));
+                w.push_symbol(
+                    SymbolKind::Static,
+                    text(name_node, src).to_string(),
+                    line_of(node),
+                    end_line_of(node),
+                    is_public(node),
+                );
             }
             walk_children(node, src, w);
         }
@@ -177,12 +219,24 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
                 }
             }
             if let Some(id) = found {
-                w.push_symbol(SymbolKind::Macro, text(id, src).to_string(), line_of(node), end_line_of(node), true);
+                w.push_symbol(
+                    SymbolKind::Macro,
+                    text(id, src).to_string(),
+                    line_of(node),
+                    end_line_of(node),
+                    true,
+                );
             }
         }
         "impl_item" => {
             let label = impl_label(node, src);
-            let qual = w.push_symbol(SymbolKind::Impl, label, line_of(node), end_line_of(node), false);
+            let qual = w.push_symbol(
+                SymbolKind::Impl,
+                label,
+                line_of(node),
+                end_line_of(node),
+                false,
+            );
             let prev_in_impl = w.in_impl;
             w.in_impl = true;
             w.descend(qual, |w| walk_children(node, src, w));
@@ -191,7 +245,13 @@ fn walk_node(node: Node, src: &str, w: &mut Walk) {
         "mod_item" => {
             if let Some(name_node) = node.child_by_field_name("name") {
                 let label = text(name_node, src).to_string();
-                let qual = w.push_symbol(SymbolKind::Mod, label, line_of(node), end_line_of(node), is_public(node));
+                let qual = w.push_symbol(
+                    SymbolKind::Mod,
+                    label,
+                    line_of(node),
+                    end_line_of(node),
+                    is_public(node),
+                );
                 w.descend(qual, |w| walk_children(node, src, w));
             }
         }
@@ -216,7 +276,9 @@ fn walk_children(node: Node, src: &str, w: &mut Walk) {
 
 fn impl_label(node: Node, src: &str) -> String {
     let type_name = node.child_by_field_name("type").map(|n| type_text(n, src));
-    let trait_name = node.child_by_field_name("trait").map(|n| text(n, src).to_string());
+    let trait_name = node
+        .child_by_field_name("trait")
+        .map(|n| text(n, src).to_string());
     match (trait_name, type_name) {
         (Some(t), Some(ty)) => format!("{t} for {ty}"),
         (None, Some(ty)) => ty,
@@ -236,11 +298,17 @@ fn type_text(node: Node, src: &str) -> String {
 
 /// Record one call site under the innermost enclosing function-like symbol.
 fn record_call(node: Node, src: &str, w: &mut Walk) {
-    let Some(caller_qual) = w.current_fn.clone() else { return };
-    let Some(func) = node.child_by_field_name("function") else { return };
+    let Some(caller_qual) = w.current_fn.clone() else {
+        return;
+    };
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
     let (callee_name, kind) = match func.kind() {
         "identifier" => (text(func, src).to_string(), EdgeKind::DirectFn),
-        "scoped_identifier" | "scoped_type_identifier" => (text(func, src).to_string(), EdgeKind::DirectFn),
+        "scoped_identifier" | "scoped_type_identifier" => {
+            (text(func, src).to_string(), EdgeKind::DirectFn)
+        }
         "field_expression" => {
             let m = func
                 .child_by_field_name("field")
@@ -273,7 +341,9 @@ fn record_call(node: Node, src: &str, w: &mut Walk) {
 }
 
 fn record_macro_call(node: Node, src: &str, w: &mut Walk) {
-    let Some(caller_qual) = w.current_fn.as_ref() else { return };
+    let Some(caller_qual) = w.current_fn.as_ref() else {
+        return;
+    };
     let name = node
         .child_by_field_name("macro")
         .map(|m| text(m, src).to_string())
@@ -309,7 +379,9 @@ fn push_call(w: &mut Walk, caller_qual: &str, callee_name: String, kind: EdgeKin
 
 /// Bare identifiers (or `&ident`) passed as arguments: potential callback edges.
 fn record_callback_args(node: Node, src: &str, w: &mut Walk) {
-    let Some(args) = node.child_by_field_name("arguments") else { return };
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
     for arg in args.named_children(&mut args.walk()) {
         let id = match arg.kind() {
             "identifier" => Some(arg),

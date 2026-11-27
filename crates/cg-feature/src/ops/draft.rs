@@ -98,8 +98,7 @@ pub fn draft(
 /// Mirror `files` into the MR namespace; stale files inside the namespace
 /// are deleted, everything outside it is preserved.
 fn mirror_files(repo: &Path, namespace: &str, files: &[DraftFile]) -> Result<()> {
-    let wanted: std::collections::HashSet<&str> =
-        files.iter().map(|f| f.path.as_str()).collect();
+    let wanted: std::collections::HashSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
     for (path, _) in &git::ls_tree(repo, "HEAD")? {
         if path.starts_with(namespace) && !wanted.contains(path.as_str()) {
             let abs = repo.join(path);

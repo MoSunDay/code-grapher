@@ -1,0 +1,63 @@
+# opencoder fleet — control plane dedicated to code-grapher (local ollama qwen3:32b).
+#
+# The fleet is two processes, both units must be installed:
+#   opencode-cg.service       control plane (opencoder-server, HTTP API on :18081) — this unit
+#   opencode-cg-node.service  execution node (opencoder-agent, runs the LLM engine)
+# The control plane does NOT run the LLM itself: without an online+ready node every
+# POST /api/sessions answers 503 "no ready online node can accept this execution".
+# The node unit is pulled in automatically (Wants=/Requires=/PartOf= below and there).
+#
+# --data-dir points the control plane at its own (initially empty) storage. Without it
+# the binary picks the legacy per-workdir `server-v2` storage created by an older build
+# under /data2/cg-llm/.local/share/opencoder/<hash>/ and refuses to start with:
+#   Ontology schema requires --maintenance before starting a candidate; normal startup
+#   cannot change shared storage
+# (this binary exposes no --maintenance flag). A fresh --data-dir initialises cleanly;
+# the old data is left untouched.
+#
+# Install:
+#   useradd --system --home-dir /data2/cg-llm --shell /usr/sbin/nologin oc-cg   # once
+#   mkdir -p /data2/cg-llm && chown oc-cg:oc-cg /data2/cg-llm
+#   cp deploy/systemd/opencode-cg*.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now opencode-cg opencode-cg-node
+#
+# /data2/cg-llm/token.env must define OPENCODER_SERVER_TOKEN (0600, root-owned);
+# systemd reads it via EnvironmentFile and ${OPENCODER_SERVER_TOKEN} below expands
+# from that file. Never commit the token.
+#
+# cg-server then uses OPENCODER_SERVER_URL=http://127.0.0.1:18081 and the same
+# token value as OPENCODER_API_KEY (see deploy/k8s/code-grapher.yaml).
+#
+# NOTE: the unit previously installed on this host ran `opencode server` (that binary
+# does not exist -> crash loop); overwrite it with this file.
+#
+# Ad hoc alternative — transient unit (verified on the host; plain nohup from an
+# interactive shell may get reaped). Quote '${...}' so the shell does not expand it,
+# systemd expands it from the EnvironmentFile:
+#   systemd-run --unit=oc-cg-server --uid=oc-cg --gid=oc-cg \
+#     -p EnvironmentFile=/data2/cg-llm/token.env -p Environment=HOME=/data2/cg-llm \
+#     -p WorkingDirectory=/data2/cg-llm -p Restart=on-failure -p RestartSec=3 \
+#     /usr/local/bin/opencoder-server --host 127.0.0.1 --port 18081 --workdir /data2/cg-llm \
+#     --data-dir /data2/cg-llm/.local/share/opencoder-cg-server --web false \
+#     --token '${OPENCODER_SERVER_TOKEN}'
+#   systemctl stop oc-cg-server oc-cg-node   # when done
+
+[Unit]
+Description=opencoder fleet control plane for code-grapher (local ollama qwen3:32b)
+After=network-online.target
+Wants=network-online.target
+Wants=opencode-cg-node.service
+
+[Service]
+User=oc-cg
+Group=oc-cg
+Type=simple
+EnvironmentFile=/data2/cg-llm/token.env
+Environment=HOME=/data2/cg-llm
+WorkingDirectory=/data2/cg-llm
+ExecStart=/usr/local/bin/opencoder-server --host 127.0.0.1 --port 18081 --workdir /data2/cg-llm --data-dir /data2/cg-llm/.local/share/opencoder-cg-server --web false --token ${OPENCODER_SERVER_TOKEN}
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

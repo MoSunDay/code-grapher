@@ -6,12 +6,15 @@ use anyhow::Result;
 use cg_core::{ParsedSymbol, SymbolKind, SymbolRow};
 use libsql::{params, Connection};
 
-const COLS: &str = "s.id, s.repo_id, s.file_id, s.kind, s.name, s.qual_path, s.start_line, s.end_line, \
+const COLS: &str =
+    "s.id, s.repo_id, s.file_id, s.kind, s.name, s.qual_path, s.start_line, s.end_line, \
                     s.parent_id, s.is_pub, f.path";
 
 /// Positional params: `None` binds NULL so indices stay stable.
 fn positional(vals: Vec<Option<libsql::Value>>) -> Vec<libsql::Value> {
-    vals.into_iter().map(|v| v.unwrap_or(libsql::Value::Null)).collect()
+    vals.into_iter()
+        .map(|v| v.unwrap_or(libsql::Value::Null))
+        .collect()
 }
 
 fn map_symbol(row: &libsql::Row) -> Result<SymbolRow> {
@@ -81,7 +84,11 @@ pub struct SymbolFilter<'a> {
     pub offset: i64,
 }
 
-pub async fn list(conn: &Connection, repo_id: i64, f: &SymbolFilter<'_>) -> Result<(i64, Vec<SymbolRow>)> {
+pub async fn list(
+    conn: &Connection,
+    repo_id: i64,
+    f: &SymbolFilter<'_>,
+) -> Result<(i64, Vec<SymbolRow>)> {
     let mut where_clauses = vec!["s.repo_id = ?1".to_string()];
     if f.kind.is_some() {
         where_clauses.push("s.kind = ?2".into());
@@ -130,7 +137,9 @@ pub async fn list(conn: &Connection, repo_id: i64, f: &SymbolFilter<'_>) -> Resu
 pub async fn get(conn: &Connection, id: i64) -> Result<Option<SymbolRow>> {
     let mut rows = conn
         .query(
-            &format!("SELECT {COLS} FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?1"),
+            &format!(
+                "SELECT {COLS} FROM symbols s JOIN files f ON f.id = s.file_id WHERE s.id = ?1"
+            ),
             params![id],
         )
         .await?;
@@ -166,7 +175,12 @@ pub async fn search_candidates(
 }
 
 /// Function-like symbols of a repo (analysis targets).
-pub async fn list_functions(conn: &Connection, repo_id: i64, limit: i64, offset: i64) -> Result<Vec<SymbolRow>> {
+pub async fn list_functions(
+    conn: &Connection,
+    repo_id: i64,
+    limit: i64,
+    offset: i64,
+) -> Result<Vec<SymbolRow>> {
     let mut rows = conn
         .query(
             &format!(

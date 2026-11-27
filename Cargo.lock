@@ -423,6 +423,7 @@ dependencies = [
  "anyhow",
  "cg-core",
  "cg-db",
+ "cg-feature",
  "cg-indexer",
  "libsql",
  "reqwest",

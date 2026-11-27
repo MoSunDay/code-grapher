@@ -16,15 +16,24 @@ use std::path::PathBuf;
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn bad_request(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    (StatusCode::BAD_REQUEST, Json(json!({ "error": error.to_string() })))
+    (
+        StatusCode::BAD_REQUEST,
+        Json(json!({ "error": error.to_string() })),
+    )
 }
 
 fn not_found(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    (StatusCode::NOT_FOUND, Json(json!({ "error": error.to_string() })))
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": error.to_string() })),
+    )
 }
 
 fn conflict(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
-    (StatusCode::CONFLICT, Json(json!({ "error": error.to_string() })))
+    (
+        StatusCode::CONFLICT,
+        Json(json!({ "error": error.to_string() })),
+    )
 }
 
 fn internal(error: impl std::fmt::Display) -> (StatusCode, Json<Value>) {
@@ -83,7 +92,9 @@ pub async fn tree(
         ops::tree(root, &partition, mr.as_deref())
     })
     .await?;
-    Ok(Json(json!({ "repo_id": repo_id, "mr": query.mr, "files": files })))
+    Ok(Json(
+        json!({ "repo_id": repo_id, "mr": query.mr, "files": files }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -107,6 +118,60 @@ pub async fn blob(
     })
     .await?;
     Ok(Json(serde_json::to_value(blob).map_err(internal)?))
+}
+
+#[derive(Deserialize)]
+pub struct BlobWriteQuery {
+    pub path: String,
+    pub mr: String,
+}
+
+#[derive(Deserialize)]
+pub struct BlobWriteBody {
+    pub content: String,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub expected_tip: Option<String>,
+}
+
+/// PUT /api/features/{repo_id}/blob?path=&mr= — edit/create one draft file.
+/// Commits onto `mr/<name>` only; never touches `main`.
+pub async fn put_blob(
+    State(state): State<AppState>,
+    Path(repo_id): Path<String>,
+    Query(query): Query<BlobWriteQuery>,
+    Json(body): Json<BlobWriteBody>,
+) -> ApiResult {
+    check_repo_id(&repo_id)?;
+    let partition = repo_id.clone();
+    let BlobWriteQuery { path, mr } = query;
+    let BlobWriteBody {
+        content,
+        author,
+        expected_tip,
+    } = body;
+    let (path_json, mr_json) = (path.clone(), mr.clone());
+    let outcome = run(state.cfg.feature_root.clone(), move |root| {
+        let params = ops::EditParams {
+            author: author.as_deref().unwrap_or(""),
+            expected_tip: expected_tip.as_deref(),
+        };
+        ops::edit(root, &partition, &mr, &path, &content, &params)
+    })
+    .await?;
+    let (result, commit, tip) = match outcome {
+        ops::EditOutcome::Noop { tip } => ("noop", None, tip),
+        ops::EditOutcome::Committed { commit } => ("draft", Some(commit.clone()), commit),
+    };
+    Ok(Json(json!({
+        "repo_id": repo_id,
+        "name": mr_json,
+        "path": path_json,
+        "outcome": result,
+        "commit": commit,
+        "tip": tip,
+    })))
 }
 
 /// GET /api/features/{repo_id}/changelog — merged approvals, newest first.
@@ -142,7 +207,10 @@ pub async fn draft(
     let files: Vec<DraftFile> = body
         .files
         .into_iter()
-        .map(|f| DraftFile { path: f.path, content: f.content })
+        .map(|f| DraftFile {
+            path: f.path,
+            content: f.content,
+        })
         .collect();
     let partition = repo_id.clone();
     let name = body.name;
@@ -171,7 +239,9 @@ pub async fn diff(
         ops::diff(root, &partition, &fname)
     })
     .await?;
-    Ok(Json(json!({ "repo_id": repo_id, "name": feature_name, "diff": diff })))
+    Ok(Json(
+        json!({ "repo_id": repo_id, "name": feature_name, "diff": diff }),
+    ))
 }
 
 /// GET /api/features/{repo_id}/{feature_name}/commits — MR commit list.
@@ -186,7 +256,9 @@ pub async fn commits(
         ops::commits(root, &partition, &fname)
     })
     .await?;
-    Ok(Json(json!({ "repo_id": repo_id, "name": feature_name, "commits": commits })))
+    Ok(Json(
+        json!({ "repo_id": repo_id, "name": feature_name, "commits": commits }),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -203,7 +275,11 @@ pub async fn approve(
     Json(body): Json<ApproveRequest>,
 ) -> ApiResult {
     check_repo_id(&repo_id)?;
-    let ApproveRequest { reviewer, note, expected_tip } = body;
+    let ApproveRequest {
+        reviewer,
+        note,
+        expected_tip,
+    } = body;
     let partition = repo_id.clone();
     let fname = feature_name.clone();
     let outcome = run(state.cfg.feature_root.clone(), move |root| {

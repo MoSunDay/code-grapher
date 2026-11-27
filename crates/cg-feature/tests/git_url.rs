@@ -10,7 +10,9 @@ const SCP: &str = "git@github.com:owner/repo.git";
 fn three_spellings_share_one_repo_id() {
     let expected = repo_id_from_git_url(HTTPS).unwrap();
     assert_eq!(expected.len(), 64);
-    assert!(expected.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+    assert!(expected
+        .chars()
+        .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
     assert_eq!(repo_id_from_git_url(SSH).unwrap(), expected);
     assert_eq!(repo_id_from_git_url(SCP).unwrap(), expected);
 }
@@ -64,7 +66,13 @@ fn query_and_fragment_are_ignored() {
 
 #[test]
 fn invalid_urls_error_and_missing_disables_feature() {
-    for url in ["", "github.com", "https://", "file:///only/local", "://missing"] {
+    for url in [
+        "",
+        "github.com",
+        "https://",
+        "file:///only/local",
+        "://missing",
+    ] {
         assert!(repo_id_from_git_url(url).is_err(), "{url}");
     }
     assert_eq!(feature_repo_id(None), None);

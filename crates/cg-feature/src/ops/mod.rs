@@ -7,12 +7,14 @@
 
 pub mod approve;
 pub mod draft;
+pub mod edit;
 pub mod read;
 
+pub use crate::git::CommitInfo;
 pub use approve::{approve, ApproveOutcome, ApproveParams};
 pub use draft::{draft, DraftFile, DraftOutcome};
-pub use crate::git::CommitInfo;
+pub use edit::{edit, EditOutcome, EditParams};
 pub use read::{
-    blob, changelog, commits, diff, mrs, tree, Blob, ChangelogEntry, FileBadge, MrState,
-    MrSummary, TreeFile, MAX_BLOB_BYTES,
+    blob, changelog, commits, diff, mrs, tree, Blob, ChangelogEntry, FileBadge, MrState, MrSummary,
+    TreeFile, MAX_BLOB_BYTES,
 };

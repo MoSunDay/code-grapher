@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
 import { approveMr } from '../../api/features'
 import { QueryErrorAlert } from '../../components/QueryErrorAlert'
+import { FEATURE_HISTORY_QUERY_KEYS, FEATURE_QUERY_KEYS } from './queryKeys'
 
 /** Human approve = merge mr/<name> into main; reviewer is the merge author. */
 export function ApproveModal({
@@ -32,14 +33,7 @@ export function ApproveModal({
     onSuccess: (result) => {
       message.success(`已合入 main：${result.merge_commit.slice(0, 10)}`)
       form.resetFields()
-      for (const key of [
-        'feature-mrs',
-        'feature-tree',
-        'feature-blob',
-        'feature-changelog',
-        'feature-mr-commits',
-        'feature-mr-diff',
-      ]) {
+      for (const key of [...FEATURE_QUERY_KEYS, ...FEATURE_HISTORY_QUERY_KEYS]) {
         queryClient.invalidateQueries({ queryKey: [key, featureRepoId] })
       }
       onClose()

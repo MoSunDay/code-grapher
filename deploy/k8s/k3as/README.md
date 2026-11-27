@@ -35,6 +35,44 @@ Running，数据其实落回容器可写层，**重启即丢**。
 数据落盘：`/data2/cg-data/code-grapher.db`（+ `-wal`/`-shm`）与
 `/data2/cg-data/feature/<repo_id>/`（每个源码仓库一个 git 文档库）。
 
+## LLM：Pod 如何访问宿主上的 opencoder 控制面
+
+init-pro kubelet 不支持 `hostNetwork`（Pod 在独立 netns，`10.244.0.x/24`，网关 `10.244.0.1`
+就是宿主的 `cni0`），所以 Pod 里的 `127.0.0.1:18081` 什么都连不到 —— 这点和上级
+`deploy/k8s/code-grapher.yaml`（标准 k3s，hostNetwork）不同。仓库理解流水线
+（`POST /api/features/{id}/generate`、前端「生成文档」）在 Pod 内直接调控制面，因此：
+
+- 宿主装一个只对 Pod 网段开放的转发器：`deploy/systemd/opencode-cg-pod.{socket,service}`
+  （`systemd-socket-proxyd`，监听 `10.244.0.1:18081` → `127.0.0.1:18081`；局域网不可达，
+  `FreeBind=true` 保证开机时 `cni0` 未就绪也能先起 socket）。安装：
+  `cp deploy/systemd/opencode-cg-pod.{socket,service} /etc/systemd/system/ && systemctl daemon-reload && systemctl enable --now opencode-cg-pod.socket`
+- Deployment 里 `OPENCODER_SERVER_URL=http://10.244.0.1:18081`，`OPENCODER_API_KEY` 经
+  `secretKeyRef` 取自 Secret `opencode-creds`（键 `OPENCODER_API_KEY`，与标准 k3s manifest 同名；
+  值 = 宿主 `/data2/cg-llm/token.env` 的 `OPENCODER_SERVER_TOKEN`，manifest 里不出现明文），
+  `CG_LLM_MODEL=ollama/qwen3:32b-ctx6k`（见 `docs/opencode-server.md`「本地 Ollama 上下文预算」）。
+
+Secret 只需建一次（令牌只在进程环境里流转，临时文件 0600、用完即删）：
+
+```sh
+set -a; . /root/k3as-d/token.env; . /data2/cg-llm/token.env; set +a
+H="Authorization: Bearer $INIT_PRO_TOKEN"; A=http://192.168.31.57:6443
+umask 077; S=$(mktemp)
+python3 -c 'import base64,json,os; t=os.environ["OPENCODER_SERVER_TOKEN"]; print(json.dumps({"apiVersion":"v1","kind":"Secret","metadata":{"name":"opencode-creds","namespace":"default"},"type":"Opaque","data":{"OPENCODER_API_KEY":base64.b64encode(t.encode()).decode()}}))' > "$S"
+curl -s -H "$H" -H 'Content-Type: application/json' -X POST --data-binary @"$S" $A/api/v1/namespaces/default/secrets; rm -f "$S"
+# 已存在则改用 PUT .../secrets/opencode-creds（或先 DELETE 再 POST）
+```
+
+验证（在 Pod 的 netns 里带令牌探活，期望 `"ok":true`）：
+
+```sh
+nsenter -t $(pgrep -f '^/usr/local/bin/cg-server') -n \
+  curl -s -H "Authorization: Bearer $OPENCODER_SERVER_TOKEN" http://10.244.0.1:18081/api/health
+```
+
+上线顺序：宿主 systemd 单元（`opencode-cg` / `opencode-cg-node` / `opencode-cg-pod.socket`）→
+Secret → 重建镜像（见 `/root/k3as-d/cg-build/README.md`，新代码才带 generate 端点与前端按钮）→
+按下一节发布 Deployment → 把三份 manifest 同步回 `/root/k3as-d/cg-build/`，`check-sync.sh` 才会重新变绿。
+
 ## 发布
 
 manifest 是 `curl` 直接打 apiserver 的（没有 kubectl）：

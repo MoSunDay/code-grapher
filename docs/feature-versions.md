@@ -1,10 +1,11 @@
 # Git-backed feature review (MR branch model, git_url identity)
 
 Feature lifecycle state comes **only** from git. There is no `feature.json`
-schema, no version directories, no `index.json`, and the database is not
-involved: no rows, no autoincrement IDs, no name mapping. Every source
-repository's understanding output is **one independent git document repo**
-living on the feature root (typically an NFS mount).
+schema, no version directories, no `index.json` **schema** (the generated
+`docs/<name>/index.json` is an ordinary document, see “Draft producers” below),
+and the database is not involved: no rows, no autoincrement IDs, no name
+mapping. Every source repository's understanding output is **one independent
+git document repo** living on the feature root (typically an NFS mount).
 
 ## Identity
 
@@ -35,6 +36,9 @@ living on the feature root (typically an NFS mount).
     mr/AST解析与领域模型                # draft branch = one MR per feature
     mr/请求链路推断
     docs/                              # arbitrary text document tree
+      仓库理解/overview.md              # built-in pipeline output (default feature)
+      仓库理解/architecture.md
+      仓库理解/index.json              # deterministic companion, no LLM
       AST解析与领域模型/overview.md
       请求链路推断/index.json
     _changelog/
@@ -122,16 +126,54 @@ hex), not the database ID; repo responses expose a computed
 `feature_repo_id` (null when `git_url` is missing or unparseable, and the web
 UI then shows 该仓库未配置 Git URL，仓库理解不可用 — web UI 提示补填 Git URL（仓库切换器「Git URL」按钮，可从本地 checkout 自动识别 origin）或改选 URL 注册的仓库).
 
-## Scheduler usage
+## Draft producers（scheduler usage）
+
+There are two producers of `mr/<name>` drafts. Both end in `cg-feature draft`
+and **never approve**: stable state enters exclusively through human review
+(web 评审页 or `cg-feature approve`).
+
+### Built-in pipeline（primary producer）
+
+`crates/cg-analyzer/src/understanding/` builds a **bounded digest** from the
+code-graph DB plus the local checkout, asks the LLM for the document set
+(`overview.md`, `architecture.md`, `modules.md`, `symbols.md`, `call-graph.md`,
+`glossary.md`), adds a deterministic `index.json` (no LLM), and mirrors the
+whole set onto `mr/<feature-name>` via `cg-feature::ops::draft` — outcome
+`draft` (new commit) or `noop` (identical content). Files land in
+`docs/<feature-name>/` only; other MRs and `_changelog/` are untouched.
+Transport is the existing opencode server client (`OPENCODER_SERVER_URL` +
+`OPENCODER_API_KEY`), one session per document, optionally with a model
+override (`CG_LLM_MODEL`).
+
+Triggers:
+
+- web 「生成文档」 button → `POST /api/features/{repo_id}/generate` (async;
+  progress on WS: `doc_progress` → `doc_done` | `doc_failed`)
+- CLI: `code-grapher understand [--repo SEL] [--server URL]` (local mode
+  generates directly against the DB + feature root; remote mode POSTs the
+  endpoint)
+- optional periodic refresh: `CG_DOC_INTERVAL_SECS` (default `0` = disabled,
+  clamped to `0..86400`) re-generates for `ready` repos that have a `git_url`
+  and whose indexed-content fingerprint changed since the last run
+
+Knobs: `CG_DOC_FEATURE_NAME` (default `仓库理解`; also the branch suffix and
+the docs namespace), `CG_DOC_TIMEOUT_SECS` (default `900`, clamp `60..3600`,
+per document), `CG_LLM_MODEL` (optional). Session lane / primary agent
+default to `agent` / `plan`, overridable via `CG_LLM_SESSION_KIND` /
+`CG_LLM_AGENT` (client-side session parameters, see `docs/opencode-server.md`).
+Generation is single-flight per feature repo_id: a second trigger while one runs
+is a no-op (`{started:false, running:true}`).
+
+### External writers
 
 ```sh
 scripts/feature-periodic.sh GIT_URL FEATURE_NAME SOURCE_DIR [FEATURE_ROOT]
 ```
 
-It only refreshes the draft branch (delegating to `cg-feature draft
---expected-feature-name`), stops on `NOOP`, and never approves or commits:
-stable enters exclusively through human review (web 评审页 or `cg-feature
-approve`).
+Still supported for **externally produced source dirs** (documents written by
+another tool or by hand). It only refreshes the draft branch (delegating to
+`cg-feature draft --expected-feature-name`), stops on `NOOP`, and never
+approves or commits.
 
 ## Migrating from v1
 

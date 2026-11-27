@@ -2,8 +2,11 @@ import { apiClient } from './client'
 import type {
   BlobContent,
   ChangelogList,
+  DocGenerateResult,
+  DocStatus,
   FeatureApproveResult,
   FeatureDiff,
+  FeatureEditResult,
   FeatureTree,
   MrCommits,
   MrList,
@@ -28,6 +31,19 @@ export async function getBlob(
     await apiClient.get<BlobContent>(
       `/features/${featureRepoId}/blob?path=${encodeURIComponent(path)}${mrQuery}`,
     )
+  ).data
+}
+
+/** 保存单个文件到 mr 分支；内容相同为 noop，expected_tip 防止覆盖并发刷新 */
+export async function saveBlob(
+  featureRepoId: string,
+  path: string,
+  mr: string,
+  body: { content: string; author?: string; expected_tip?: string },
+): Promise<FeatureEditResult> {
+  const query = `path=${encodeURIComponent(path)}&mr=${encodeURIComponent(mr)}`
+  return (
+    await apiClient.put<FeatureEditResult>(`/features/${featureRepoId}/blob?${query}`, body)
   ).data
 }
 
@@ -60,4 +76,17 @@ export async function approveMr(
 
 export async function listChangelog(featureRepoId: string): Promise<ChangelogList> {
   return (await apiClient.get<ChangelogList>(`/features/${featureRepoId}/changelog`)).data
+}
+
+/** 触发仓库理解文档生成；进度走 WS doc_* 事件，status 接口轮询兜底 */
+export async function generateDocs(featureRepoId: string): Promise<DocGenerateResult> {
+  return (await apiClient.post<DocGenerateResult>(`/features/${featureRepoId}/generate`, {})).data
+}
+
+export async function getDocStatus(featureRepoId: string): Promise<DocStatus> {
+  return (
+    await apiClient.get<{ repo_id: string; status: DocStatus }>(
+      `/features/${featureRepoId}/generate`,
+    )
+  ).data.status
 }

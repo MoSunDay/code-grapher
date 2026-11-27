@@ -7,13 +7,18 @@ use tower::ServiceExt;
 
 async fn app() -> (tempfile::TempDir, axum::Router) {
     let dir = tempfile::tempdir().unwrap();
-    let db = cg_db::open_local(&dir.path().join("test.db")).await.unwrap();
+    let db = cg_db::open_local(&dir.path().join("test.db"))
+        .await
+        .unwrap();
     cg_db::migrate(&db).await.unwrap();
     let cfg = cg_server::state::ServerConfig {
         feature_root: dir.path().to_path_buf(),
         ..cg_server::state::ServerConfig::default()
     };
-    (dir, cg_server::api::router(cg_server::state::AppState::new(db, cfg)))
+    (
+        dir,
+        cg_server::api::router(cg_server::state::AppState::new(db, cfg)),
+    )
 }
 
 async fn json_body(response: axum::response::Response) -> serde_json::Value {
@@ -103,12 +108,25 @@ async fn mr_lifecycle_roundtrip() {
     let files = tree["files"].as_array().unwrap();
     assert_eq!(files.len(), 2);
     assert!(files.iter().all(|f| f["state"] == "draft"));
-    let by = |p: &str| files.iter().find(|f| f["path"].as_str().unwrap().contains(p)).unwrap();
+    let by = |p: &str| {
+        files
+            .iter()
+            .find(|f| f["path"].as_str().unwrap().contains(p))
+            .unwrap()
+    };
     assert_eq!(by("overview.md")["render"], "markdown");
     assert_eq!(by("index.json")["render"], "json");
 
     // blob read
-    let blob = get(&app, &format!("{base}/blob?mr={}&path={}", urlencode(name), urlencode(&format!("docs/{name}/overview.md")))).await;
+    let blob = get(
+        &app,
+        &format!(
+            "{base}/blob?mr={}&path={}",
+            urlencode(name),
+            urlencode(&format!("docs/{name}/overview.md"))
+        ),
+    )
+    .await;
     assert_eq!(blob["content"], "# 概览\n");
     assert_eq!(blob["truncated"], false);
 
@@ -143,7 +161,10 @@ async fn mr_lifecycle_roundtrip() {
     )
     .await;
     assert_eq!(approved["ok"], true);
-    assert!(approved["changelog"].as_str().unwrap().starts_with("_changelog/"));
+    assert!(approved["changelog"]
+        .as_str()
+        .unwrap()
+        .starts_with("_changelog/"));
 
     // MR now merged with reviewer
     let mrs = get(&app, &mr_uri).await;
@@ -191,6 +212,120 @@ async fn draft_rejects_paths_outside_mr_namespace() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+async fn put(app: &axum::Router, uri: &str, body: serde_json::Value) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::put(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn blob_edit_roundtrip() {
+    let (_dir, app) = app().await;
+    let repo_id = repo_id_from_git_url("https://github.com/owner/repo.git").unwrap();
+    let base = format!("/api/features/{repo_id}");
+    let name = "理解";
+    let path = format!("docs/{name}/overview.md");
+    let uri = format!(
+        "{base}/blob?mr={}&path={}",
+        urlencode(name),
+        urlencode(&path)
+    );
+
+    // create the draft branch first
+    let created = post(
+        &app,
+        &format!("{base}/draft"),
+        serde_json::json!({
+            "name": name,
+            "files": [{ "path": path, "content": "# 概览\n" }]
+        }),
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let tip = get(&app, &format!("{base}/mrs")).await["mrs"][0]["tip"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // edit commits and returns the new tip
+    let edited = json_body(
+        put(
+            &app,
+            &uri,
+            serde_json::json!({
+                "content": "# 概览\n\n补充\n",
+                "author": "alice",
+                "expected_tip": tip
+            }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(edited["outcome"], "draft");
+    assert_ne!(edited["commit"], serde_json::Value::Null);
+    assert_eq!(edited["tip"], edited["commit"]);
+    assert_eq!(get(&app, &uri).await["content"], "# 概览\n\n补充\n");
+
+    // identical content -> noop, tip unchanged
+    let noop = json_body(
+        put(
+            &app,
+            &uri,
+            serde_json::json!({ "content": "# 概览\n\n补充\n" }),
+        )
+        .await,
+    )
+    .await;
+    assert_eq!(noop["outcome"], "noop");
+    assert_eq!(noop["commit"], serde_json::Value::Null);
+
+    // stale tip -> 409
+    let conflict = put(
+        &app,
+        &uri,
+        serde_json::json!({ "content": "x", "expected_tip": tip }),
+    )
+    .await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+
+    // outside the MR namespace -> 400
+    let outside = put(
+        &app,
+        &format!(
+            "{base}/blob?mr={}&path={}",
+            urlencode(name),
+            urlencode("docs/other/a.md")
+        ),
+        serde_json::json!({ "content": "x" }),
+    )
+    .await;
+    assert_eq!(outside.status(), StatusCode::BAD_REQUEST);
+
+    // missing mr -> 400
+    let missing_mr = put(
+        &app,
+        &format!("{base}/blob?path={}", urlencode(&path)),
+        serde_json::json!({ "content": "x" }),
+    )
+    .await;
+    assert_eq!(missing_mr.status(), StatusCode::BAD_REQUEST);
+
+    // bad repo id -> 400
+    let bad_id = put(
+        &app,
+        "/api/features/not-a-repo-id/blob?mr=a&path=docs/a/b.md",
+        serde_json::json!({ "content": "x" }),
+    )
+    .await;
+    assert_eq!(bad_id.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

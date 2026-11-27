@@ -8,6 +8,7 @@ description = "LLM-assisted hidden-call analysis via opencode server"
 [dependencies]
 cg-core.workspace = true
 cg-db.workspace = true
+cg-feature.workspace = true
 libsql.workspace = true
 anyhow.workspace = true
 serde.workspace = true

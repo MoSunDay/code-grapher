@@ -285,3 +285,59 @@ body {
   border: none;
   border-top: 1px solid #30363d;
 }
+
+/* ---------- 仓库理解：Mermaid 图（markdown fenced code） ---------- */
+.mermaid-block {
+  margin: 0.8em 0;
+  padding: 12px;
+  background: #0d1117;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  overflow: auto;
+  text-align: center;
+}
+.mermaid-block svg {
+  max-width: 100%;
+  height: auto;
+}
+.mermaid-error {
+  margin: 0.8em 0;
+  padding: 8px 12px;
+  border: 1px solid #f85149;
+  border-radius: 6px;
+  color: #f85149;
+  text-align: left;
+}
+.mermaid-error pre {
+  margin: 6px 0 0;
+  color: #c9d1d9;
+}
+.mermaid-pending {
+  color: #8b949e;
+  text-align: left;
+}
+.mermaid-pending-text {
+  font-size: 12px;
+}
+.mermaid-pending pre {
+  margin: 6px 0 0;
+  color: #c9d1d9;
+}
+.mermaid-error-detail {
+  margin-top: 6px;
+  font-size: 12px;
+  color: #f0883e;
+}
+
+/* ---------- 仓库理解：文档编辑器 ---------- */
+.blob-editor-input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.blob-editor-preview {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 4px 12px;
+}

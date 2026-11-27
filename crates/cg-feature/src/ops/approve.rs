@@ -48,13 +48,11 @@ pub fn approve(
     }
     let branch = mr_branch(name);
     let _guard = lock::acquire(&root, repo_id)?;
-    let mr_tip = git::tip(&repo, &branch)?
-        .ok_or_else(|| anyhow::anyhow!("MR {name:?} not found"))?;
+    let mr_tip =
+        git::tip(&repo, &branch)?.ok_or_else(|| anyhow::anyhow!("MR {name:?} not found"))?;
     if let Some(expected) = params.expected_tip {
         if expected != mr_tip {
-            bail!(
-                "MR tip changed: expected {expected}, current {mr_tip}; review the new draft"
-            );
+            bail!("MR tip changed: expected {expected}, current {mr_tip}; review the new draft");
         }
     }
     if git::is_ancestor(&repo, &branch, MAIN)? {

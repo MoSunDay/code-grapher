@@ -39,8 +39,11 @@
 - `GET /api/features/{repo_id}/mrs` → `{repo_id, mrs:[{name,state:'open'|'merged',tip,ahead,behind,author,updated_at,reviewer?,merge_commit?,merged_at?,changelog?}]}`（新到旧；分区不存在返回空列表）
 - `GET /api/features/{repo_id}/tree?mr=NAME` → `{repo_id, mr, files:[{path,size,state:'draft'|'stable',render:'markdown'|'json'|'text'}]}`；`mr` 省略 = main；`draft` = 该文件相对 main 有差异；`mr` 不存在 404；分区不存在时自动初始化空存储并返回空树 200
 - `GET /api/features/{repo_id}/blob?path=P&mr=NAME` → `{path,size,truncated,content,render}`；内容超 512KB 截断（`truncated:true`）；文件不存在 404；分区不存在时自动初始化空存储（同 tree）
+- `PUT /api/features/{repo_id}/blob?path=P&mr=NAME` body `{content, author?, expected_tip?}` → `{repo_id,name,path,outcome:'draft'|'noop',commit,tip}`；把单个文件的编辑/新建提交到 `mr/<name>`（绝不写 main）；`path` 必须位于 `docs/<name>/`；内容相同为 noop；`expected_tip` 与分支 tip 不符 → 409；分支不存在 → 404；已合并分支同样可写：提交后分支离开 main，MR 重新变为 open
 - `GET /api/features/{repo_id}/changelog` → `{repo_id, changelog:[{file,markdown}]}`（新到旧）
 - `POST /api/features/{repo_id}/draft` body `{name, files:[{path,content}]}` → `{repo_id, outcome:'draft', commit} | {outcome:'noop'}`；把 `files` 镜像到 `mr/<name>` 分支并 commit（内容不变为 noop）；`path` 必须位于 `docs/<name>/` 之下；绝不 approve
+- `POST /api/features/{repo_id}/generate`（内置仓库理解流水线，无 body）→ `{repo_id, ok:true, started, running}`：**立即返回**、后台异步生成，进度只走 WS（`doc_progress` → `doc_done`/`doc_failed`）。流程 = 从代码图谱 DB + 本地 checkout 构建**有界**仓库摘要（digest）→ 逐份 LLM 生成 `overview.md`/`architecture.md`/`modules.md`/`symbols.md`/`call-graph.md`/`glossary.md` → 追加确定性 `index.json`（不走 LLM）→ 经 `cg-feature::ops::draft` 镜像到 `mr/<功能名>`；**绝不 approve**（稳定态仍只能经人工评审合并）。错误码：`repo_id` 非 64 位小写 hex → 400；未登记的 feature id → 404；`status != ready`（cloning/failed）→ 409。**单飞**：同一 feature 分区同时只跑一个任务，已在跑则不新建，返回 `{started:false, running:true}`。功能名/单文档超时/模型覆盖见 `CG_DOC_FEATURE_NAME`、`CG_DOC_TIMEOUT_SECS`、`CG_LLM_MODEL`；LLM 会话参数（客户端侧，默认 `agent`/`plan`）见 `CG_LLM_SESSION_KIND` / `CG_LLM_AGENT`；`CG_DOC_INTERVAL_SECS>0` 时服务端还会对内容指纹变化的 ready 仓库自动重跑（同样发 WS 事件）
+- `GET /api/features/{repo_id}/generate` → `{repo_id, status:{running, stage, doc, done, total, message, last_outcome, last_error, updated_at}}`：当前/最近一次任务快照；`stage` ∈ `queued|digest|generate|write`，`doc` 为正在生成的文件名（非 generate 阶段为空串），`total` 含 `index.json`，`updated_at` 为毫秒时间戳；从未生成过时为默认空值（`running:false`、`done=total=0`、`stage:""`）。`repo_id` 非法 → 400
 - `GET /api/features/{repo_id}/{feature_name}/diff` → `{repo_id,name,diff}`（`git diff main...mr/<name>` 的 unified diff；已合并为空串）
 - `GET /api/features/{repo_id}/{feature_name}/commits` → `{repo_id,name,commits:[{hash,author,timestamp,subject}]}`（旧→新；open = `main..branch`，merged = 该 merge 带入的分支侧提交）
 - `POST /api/features/{repo_id}/{feature_name}/approve` body `{reviewer, note?, expected_tip?}` → `{repo_id, ok:true, merge_commit, mr_commit, changelog}`；执行 `git merge --no-ff mr/<name>` 进 main（reviewer 为 merge 作者）+ 追加 `_changelog/YYYY-MM-DD-<name>-<hash6>.md`；`expected_tip` 与分支 tip 不符或已合并返回 409；冲突时 400（提示先刷新 draft）
@@ -68,7 +71,7 @@
 - `recent_runs` 为最近 10 次索引（新到旧）：`symbols`/`edges` 是该次**解析阶段计数**（各文件解析结果累加、落库去重前），`files_changed` 为本次变更文件数；Recent Runs 表格展示此口径，不要与 `totals` 卡混淆
 
 ## Config（Settings 页）
-- `GET /api/config` → `{db:{mode:"local"|"remote"}, opencode:{url_set:bool, concurrency:N, paused:bool}, version}`（绝不回显密钥）
+- `GET /api/config` → `{db:{mode:"local"|"remote"}, opencode:{url_set:bool, concurrency:N, paused:bool}, docs:{feature_name, timeout_secs, interval_secs, model}, version}`（绝不回显密钥）；`docs` 来自 `CG_DOC_FEATURE_NAME`/`CG_DOC_TIMEOUT_SECS`/`CG_DOC_INTERVAL_SECS`/`CG_LLM_MODEL`（只读快照，无对应 PUT 字段，`model` 未设置时为 null）
 - `PUT /api/config` body `{analyze_concurrency:0..16}` → `{ok:true,analyze_concurrency,paused}`（运行时调整，0=暂停消费 pending 任务；running 任务自然跑完）
 
 ## WebSocket
@@ -78,6 +81,9 @@
   - `{type:"index_progress", repo_id, run_id, done, total, phase, current_file}`：`run_id` 为本次 index run 的真实 id（`index_runs.id`）；服务端新版本始终非 null，仅旧版服务端可能为 null（前端保留兼容）。`total` 是本次**待解析的变更文件数**（不是全仓库扫描数）；解析开始前先发一帧 `done=0,total=0`（前端显示“准备中”），末帧满足 `done==total`；`current_file` 为正在解析的文件（完成时为空串）。前端只接受与当前 active run 一致的进度帧（并记住最近结束的 run，丢弃其迟到帧），其他 run 的进度直接忽略；`run_id` 为 null 的旧版帧仍然接受
   - `{type:"index_done", repo_id, run_id, stats:{files_changed,symbols,edges,symbols_total,edges_total,duration_ms}}`：`symbols`/`edges` 是本次**解析阶段计数**（落库去重前）；`symbols_total`/`edges_total` 是完成时图谱内**去重后的当前总数**（旧服务端缺省时前端回退为 symbols/edges；前端文案区分“本次解析”与“图内共”）；watch 触发的 run 同样携带这些字段
   - `{type:"index_failed", repo_id, run_id, error}`：索引任务失败，`error` 为格式化错误链；`run_id` 为失败的那次 run，若失败发生在创建 run 之前（如 watcher 初始化失败）则为 null；本次不会再发 `index_done`，前端应停止进度并提示可重试（再次 `POST /api/repos/{id}/index`）；失败前已写入的解析结果不回滚
+  - `{type:"doc_progress", repo_id, feature_repo_id, stage, doc, done, total, message}`：仓库理解进度；`repo_id` 是数据库自增 ID，`feature_repo_id` 是 `sha256(canonical git_url)`（即 `/api/features/*` 的寻址 ID）；`stage` ∈ `queued|digest|generate|write`，`done/total` 为文档进度（`total` 含 `index.json`）
+  - `{type:"doc_done", repo_id, feature_repo_id, feature, outcome, files, commit, model, duration_ms}`：一次生成结束；`outcome` ∈ `draft|noop`（noop = 内容未变、`commit` 为 null）；`files` 为写入文件数（含 `index.json`）；`model` 未覆盖时为 null。手动触发与 `CG_DOC_INTERVAL_SECS` 定时触发都会发
+  - `{type:"doc_failed", repo_id, feature_repo_id, error}`：生成失败（摘要构建/LLM/写 draft 任一环节），`error` 为格式化错误链；本次不会再发 `doc_done`，可用 `POST /api/features/{repo_id}/generate` 重试
   - `{type:"config_updated", analyze_concurrency, paused}`：`PUT /api/config` 成功后广播；`paused` 等价于 `analyze_concurrency==0`（暂停消费 pending 任务，running 任务自然跑完）
   - `{type:"analyze_enqueued", repo_id, count}`
   - `{type:"lagged", n}`：WS broadcast 通道积压，`n` 为被丢弃的消息条数（慢消费者）；前端据此提示日志可能不完整

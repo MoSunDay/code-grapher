@@ -9,7 +9,7 @@ crates/
   cg-core      领域模型 + tree-sitter 解析（Rust 优先；符号/调用边提取）
   cg-db        libsql/Turso 访问层（migrations 嵌入）
   cg-indexer   仓库扫描、增量索引（fnv1a + mtime）、文件监听
-  cg-analyzer  LLM prompt 构造、opencode server 客户端、任务调度
+  cg-analyzer  LLM prompt 构造、opencode server 客户端、任务调度、仓库理解文档生成
   cg-server    axum REST + WebSocket 守护服务（默认 :7800）
   cg-cli       clap CLI（本地嵌入 / --server 远程两模式）
 web/           Vite + React 18 + TS strict + antd5 + TanStack Query + G6
@@ -25,6 +25,7 @@ code-grapher repo add --name demo /path/to/repo
 code-grapher index            # 增量索引；--full 全量重扫
 code-grapher analyze --limit 20   # LLM 补齐隐藏调用（需 OPENCODER_* 环境变量）
 code-grapher query symbols      # 查询图谱（files | symbols | calls）
+code-grapher understand         # 生成仓库理解文档到 mr/<功能名> 草稿（见下）
 
 # 守护服务模式（REST + WS + 自动调度 + 文件监听）
 code-grapher serve --port 7800
@@ -49,6 +50,35 @@ code-grapher serve --port 7800
 | `OPENCODER_API_KEY` | opencode server Bearer 令牌 |
 | `CG_ANALYZE_CONCURRENCY` | 分析并发（1-16，默认 2） |
 | `CG_ANALYZE_TIMEOUT_SECS` | 单任务 LLM 等待上限（10-3600，默认 180） |
+| `CG_LLM_MODEL` | 可选；opencode server 建会话时的模型覆盖（如 `ollama/qwen3:32b-ctx6k`），随 session-create body 的 `model` 字段发送，留空用服务端默认 |
+| `CG_LLM_SESSION_KIND` | 建会话的 lane（session-create body 的 `kind`）：`agent`（默认）\| `operator`（fleet 控制面默认 lane，强制 Linux 身份供给、需 root 节点，否则 400） |
+| `CG_LLM_AGENT` | 会话主 agent（session-create body 的 `agent`）：`plan`（默认，只读）\| `act`（带工具） |
+| `CG_DOC_FEATURE_NAME` | 仓库理解产物的 MR/分支名与 `docs/<name>/` 命名空间（默认 `仓库理解`） |
+| `CG_DOC_TIMEOUT_SECS` | 单份文档的 LLM 等待上限（60-3600，默认 900） |
+| `CG_DOC_INTERVAL_SECS` | 定时重生成间隔（默认 0 = 关闭，上限 86400）；仅对 `ready` 且带 `git_url`、索引内容指纹变化的仓库生效 |
+
+## 仓库理解（内置文档流水线）
+
+内置流水线从代码图谱 DB + 本地 checkout 提炼**有界摘要**，逐份让 LLM 写出
+`overview.md` / `architecture.md` / `modules.md` / `symbols.md` / `call-graph.md` /
+`glossary.md`，附一份确定性 `index.json`（不走 LLM），再镜像到 `mr/<功能名>` 草稿
+分支的 `docs/<功能名>/`。**只写 draft、不 approve** —— 稳定态仍只能经人工评审合并
+（契约见 `docs/feature-versions.md`，端点见 `docs/api.md`）。
+
+- 触发：仓库页点「生成文档」或 `POST /api/features/{repo_id}/generate`（异步，
+  进度走 WS `doc_progress` → `doc_done` / `doc_failed`，状态可查
+  `GET /api/features/{repo_id}/generate`）
+- 查看：Web「仓库理解 → 查看」可直接编辑文档并提交到草稿分支（编辑/新建文件，Ctrl+S 保存）；markdown 中的 `mermaid` 代码块（graph TD、sequenceDiagram 等常见图）会渲染成图
+- CLI：`code-grapher understand --repo <id|path|name>`；加 `--server http://host:7800`
+  则转发到守护服务的同一端点（本地模式直接读写本地库 + feature root）
+- 定时：设 `CG_DOC_INTERVAL_SECS=3600` 后，内容指纹变化的仓库会被自动重跑
+- LLM 复用现有 opencode server（`OPENCODER_SERVER_URL` + `OPENCODER_API_KEY`）。本机
+  部署用 ollama 的 `qwen3:32b`，专用实例见 `deploy/systemd/opencode-cg.service`
+  （`OPENCODER_SERVER_URL=http://127.0.0.1:18081`；令牌来自 `/data2/cg-llm/token.env`
+  的 `OPENCODER_SERVER_TOKEN`，同一值填 `OPENCODER_API_KEY`）
+- 本机实际使用派生模型 `qwen3:32b-ctx6k`（`CG_LLM_MODEL=ollama/qwen3:32b-ctx6k`）：Ollama 默认
+  `num_ctx 4096` 会从头部截断超长提示词。上下文预算（`max_tokens` / `PROMPT_TOKEN_BUDGET`）、实测
+  吞吐与提示词大小核对命令见 `docs/opencode-server.md`「本地 Ollama 上下文预算」
 
 ## 调用边模型
 

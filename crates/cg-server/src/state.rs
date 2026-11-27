@@ -58,6 +58,20 @@ pub fn default_clones_root() -> std::path::PathBuf {
         .unwrap_or_else(|_| "./repos".into())
 }
 
+/// Snapshot of one feature repo's understanding job (running or last run).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct DocStatus {
+    pub running: bool,
+    pub stage: String,
+    pub doc: String,
+    pub done: usize,
+    pub total: usize,
+    pub message: String,
+    pub last_outcome: Option<String>,
+    pub last_error: Option<String>,
+    pub updated_at: Option<i64>,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub db: Connection,
@@ -74,6 +88,10 @@ pub struct AppState {
     pub cfg: ServerConfig,
     /// Runtime-adjustable analyzer concurrency (0 = paused).
     pub analyze_concurrency: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Repo-understanding jobs keyed by feature repo_id (single-flight).
+    pub docs: std::sync::Arc<Mutex<std::collections::HashMap<String, DocStatus>>>,
+    /// Last generated content fingerprint per DB repo id (periodic refresh).
+    pub doc_fingerprints: std::sync::Arc<Mutex<std::collections::HashMap<i64, String>>>,
 }
 
 impl AppState {
@@ -89,6 +107,8 @@ impl AppState {
             analyze_concurrency: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(
                 cg_analyzer::AnalyzerConfig::from_env().concurrency,
             )),
+            docs: std::sync::Arc::new(Mutex::new(std::collections::HashMap::new())),
+            doc_fingerprints: std::sync::Arc::new(Mutex::new(std::collections::HashMap::new())),
         }
     }
 

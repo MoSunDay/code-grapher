@@ -74,10 +74,35 @@ pub async fn get_by_path(conn: &Connection, repo_id: i64, path: &str) -> Result<
 }
 
 /// Delete files of a repo whose path is NOT in `keep` (json array of strings).
-pub async fn sweep_missing(conn: &Connection, repo_id: i64, keep: &serde_json::Value) -> Result<u64> {
+pub async fn sweep_missing(
+    conn: &Connection,
+    repo_id: i64,
+    keep: &serde_json::Value,
+) -> Result<u64> {
     Ok(conn.execute(
         "DELETE FROM files WHERE repo_id = ?1 AND path NOT IN (SELECT value FROM json_each(?2))",
         params![repo_id, keep.to_string()],
     )
     .await?)
+}
+
+/// Cheap change fingerprint of a repo's indexed content:
+/// `<file_count>:<symbol_count>:<max_mtime>`. Used to skip redundant doc jobs.
+pub async fn fingerprint(conn: &Connection, repo_id: i64) -> Result<String> {
+    let mut rows = conn
+        .query(
+            "SELECT COUNT(*), COALESCE(MAX(mtime), 0),
+                    (SELECT COUNT(*) FROM symbols s WHERE s.repo_id = ?1)
+             FROM files WHERE repo_id = ?1",
+            params![repo_id],
+        )
+        .await?;
+    let row = rows
+        .next()
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("fingerprint query returned no row"))?;
+    let files: i64 = row.get(0)?;
+    let mtime: i64 = row.get(1)?;
+    let symbols: i64 = row.get(2)?;
+    Ok(format!("{files}:{symbols}:{mtime}"))
 }

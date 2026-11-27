@@ -10,9 +10,7 @@ use std::path::Path;
 
 use crate::git::{self, CommitInfo, MAIN};
 use crate::model::{mr_branch, mr_name_from_branch, render_hint, RenderHint};
-use crate::paths::{
-    canonical_root, repo_dir, validate_blob_path, validate_repo_id, CHANGELOG_DIR,
-};
+use crate::paths::{canonical_root, repo_dir, validate_blob_path, validate_repo_id, CHANGELOG_DIR};
 
 /// Blob responses larger than this are truncated (front-end also truncates).
 pub const MAX_BLOB_BYTES: usize = 512 * 1024;
@@ -125,12 +123,21 @@ pub fn mrs(root: &Path, repo_id: &str) -> Result<Vec<MrSummary>> {
             None
         };
         let (reviewer, merge_commit, merged_at, changelog) = match merge {
-            Some(d) => (Some(d.reviewer), Some(d.merge_commit), Some(d.merged_at), d.changelog),
+            Some(d) => (
+                Some(d.reviewer),
+                Some(d.merge_commit),
+                Some(d.merged_at),
+                d.changelog,
+            ),
             None => (None, None, None, None),
         };
         out.push(MrSummary {
             name,
-            state: if merged { MrState::Merged } else { MrState::Open },
+            state: if merged {
+                MrState::Merged
+            } else {
+                MrState::Open
+            },
             tip,
             ahead,
             behind,
@@ -288,9 +295,7 @@ pub fn changelog(root: &Path, repo_id: &str) -> Result<Vec<ChangelogEntry>> {
         Ok(repo) => repo,
         Err(_) => return Ok(Vec::new()),
     };
-    let mut files: Vec<String> = changelog_files(&repo)?
-        .into_iter()
-        .collect();
+    let mut files: Vec<String> = changelog_files(&repo)?.into_iter().collect();
     files.sort();
     files.reverse();
     let mut out = Vec::new();

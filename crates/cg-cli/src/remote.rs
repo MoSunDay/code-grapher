@@ -42,13 +42,16 @@ impl Remote {
         Ok(value)
     }
 
-    pub async fn repo_id(&self, sel: Option<&str>) -> Result<i64> {
-        let list = self
+    async fn repo_list(&self) -> Result<Vec<Value>> {
+        Ok(self
             .get("/api/repos")
             .await?
             .get("repos")
             .and_then(|r| r.as_array().cloned())
-            .unwrap_or_default();
+            .unwrap_or_default())
+    }
+
+    fn find_repo<'a>(list: &'a [Value], sel: Option<&str>) -> Result<&'a Value> {
         if list.is_empty() {
             return Err(anyhow!("no repositories on server"));
         }
@@ -63,12 +66,28 @@ impl Remote {
                         || r["path"].as_str() == Some(s)
                         || r["name"].as_str() == Some(s)
                 })
-                .and_then(|r| r["id"].as_i64())
                 .ok_or_else(|| anyhow!("repo '{s}' not found on server")),
-            None => list[0]["id"]
-                .as_i64()
-                .ok_or_else(|| anyhow!("malformed server response")),
+            None => Ok(&list[0]),
         }
+    }
+
+    pub async fn repo_id(&self, sel: Option<&str>) -> Result<i64> {
+        let list = self.repo_list().await?;
+        Self::find_repo(&list, sel)?
+            .get("id")
+            .and_then(|v| v.as_i64())
+            .ok_or_else(|| anyhow!("malformed server response"))
+    }
+
+    /// Trigger understanding generation for the selected repo on the daemon.
+    pub async fn understand(&self, sel: Option<&str>) -> Result<Value> {
+        let list = self.repo_list().await?;
+        let repo = Self::find_repo(&list, sel)?;
+        let feature = repo["feature_repo_id"]
+            .as_str()
+            .ok_or_else(|| anyhow!("repo has no Git URL identity (feature_repo_id is null)"))?;
+        self.post(&format!("/api/features/{feature}/generate"), json!({}))
+            .await
     }
 
     pub async fn add_repo(

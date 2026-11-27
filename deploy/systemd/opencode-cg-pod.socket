@@ -1,0 +1,14 @@
+[Unit]
+Description=code-grapher opencode control plane, listener for pods (10.244.0.1 -> 127.0.0.1:18081)
+Documentation=file:///root/code-grapher/deploy/k8s/k3as/README.md
+
+[Socket]
+# The node's pod-CIDR gateway (cni0): reachable from pods only, never from the LAN.
+# FreeBind lets the socket come up before the bridge address exists at boot.
+ListenStream=10.244.0.1:18081
+FreeBind=true
+NoDelay=true
+Accept=no
+
+[Install]
+WantedBy=sockets.target

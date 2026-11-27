@@ -5,7 +5,9 @@ fn main() -> anyhow::Result<()> {
         db_path: std::path::PathBuf::from(
             std::env::var("CG_DB_PATH").unwrap_or_else(|_| "./code-grapher.db".into()),
         ),
-        port: parse_arg("--port").and_then(|v| v.parse().ok()).unwrap_or(7800),
+        port: parse_arg("--port")
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(7800),
         watch: !has_flag("--no-watch"),
         analyzer: !has_flag("--no-analyzer"),
         web_dist: cg_server::state::default_web_dist(),

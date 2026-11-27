@@ -9,7 +9,10 @@ const URL: &str = "https://github.com/owner/repo.git";
 fn draft(root: &std::path::Path, repo_id: &str, entries: &[(&str, &str)]) {
     let files: Vec<DraftFile> = entries
         .iter()
-        .map(|(path, content)| DraftFile { path: path.to_string(), content: content.to_string() })
+        .map(|(path, content)| DraftFile {
+            path: path.to_string(),
+            content: content.to_string(),
+        })
         .collect();
     ops::draft(root, repo_id, "f", &files, None).unwrap();
 }
@@ -30,9 +33,18 @@ fn tree_carries_render_hints_and_badges() {
     );
     let tree = ops::tree(root, &repo_id, Some("f")).unwrap();
     let by = |p: &str| tree.iter().find(|f| f.path == p).unwrap().clone();
-    assert_eq!(by("docs/f/README.md").render, cg_feature::model::RenderHint::Markdown);
-    assert_eq!(by("docs/f/data.json").render, cg_feature::model::RenderHint::Json);
-    assert_eq!(by("docs/f/raw.txt").render, cg_feature::model::RenderHint::Text);
+    assert_eq!(
+        by("docs/f/README.md").render,
+        cg_feature::model::RenderHint::Markdown
+    );
+    assert_eq!(
+        by("docs/f/data.json").render,
+        cg_feature::model::RenderHint::Json
+    );
+    assert_eq!(
+        by("docs/f/raw.txt").render,
+        cg_feature::model::RenderHint::Text
+    );
     assert_eq!(by("docs/f/README.md").state, ops::FileBadge::Draft);
 
     // main tree is empty of these files (nothing merged yet)
@@ -46,7 +58,11 @@ fn blob_reads_branch_and_main_and_enforces_cap() {
     let repo_id = repo_id_from_git_url(URL).unwrap();
     let root = dir.path();
     let big = "x".repeat(ops::MAX_BLOB_BYTES + 100);
-    draft(root, &repo_id, &[("docs/f/big.md", &big), ("docs/f/small.md", "ok")]);
+    draft(
+        root,
+        &repo_id,
+        &[("docs/f/big.md", &big), ("docs/f/small.md", "ok")],
+    );
     let blob = ops::blob(root, &repo_id, Some("f"), "docs/f/small.md").unwrap();
     assert_eq!(blob.content, "ok");
     assert!(!blob.truncated);
@@ -59,7 +75,11 @@ fn blob_reads_branch_and_main_and_enforces_cap() {
         root,
         &repo_id,
         "f",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
     let main_blob = ops::blob(root, &repo_id, None, "docs/f/small.md").unwrap();
@@ -80,7 +100,11 @@ fn blob_rejects_traversal_and_reserved_paths() {
         root,
         &repo_id,
         "f",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
     let log = ops::changelog(root, &repo_id).unwrap();

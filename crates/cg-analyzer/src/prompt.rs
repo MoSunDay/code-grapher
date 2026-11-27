@@ -107,7 +107,11 @@ fn truncate_lines(s: &str, max: usize) -> String {
         return s.to_string();
     }
     let kept: Vec<&str> = s.lines().take(max).collect();
-    format!("{}\n... ({} more lines truncated)", kept.join("\n"), n - max)
+    format!(
+        "{}\n... ({} more lines truncated)",
+        kept.join("\n"),
+        n - max
+    )
 }
 
 /// Parse the assistant reply into validated call suggestions.
@@ -164,11 +168,16 @@ mod tests {
         assert!(parse_reply("[]").is_empty());
         assert!(parse_reply("I cannot help with that.").is_empty());
         // confidence out of range dropped
-        assert!(parse_reply(r#"[{"callee_name":"x","kind":"callback","confidence":1.5}]"#).is_empty());
+        assert!(
+            parse_reply(r#"[{"callee_name":"x","kind":"callback","confidence":1.5}]"#).is_empty()
+        );
     }
 
     #[test]
     fn tokens_split_snake_case() {
-        assert_eq!(name_tokens("parse_all_files"), vec!["parse", "all", "files"]);
+        assert_eq!(
+            name_tokens("parse_all_files"),
+            vec!["parse", "all", "files"]
+        );
     }
 }

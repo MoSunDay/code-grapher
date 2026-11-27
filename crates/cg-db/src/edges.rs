@@ -17,7 +17,11 @@ fn map_edge(row: &libsql::Row) -> Result<EdgeRow> {
         callee_id: row.get(3)?,
         callee_name: row.get(4)?,
         kind: EdgeKind::parse(&kind).unwrap_or(EdgeKind::DirectFn),
-        source: if source == "llm" { EdgeSource::Llm } else { EdgeSource::Ast },
+        source: if source == "llm" {
+            EdgeSource::Llm
+        } else {
+            EdgeSource::Ast
+        },
         confidence: row.get(7)?,
         evidence: row.get(8)?,
         task_id: row.get(9)?,
@@ -52,11 +56,29 @@ pub async fn insert(conn: &Connection, repo_id: i64, edges: &[NewEdge]) -> Resul
     Ok(n)
 }
 
+/// Newest edges of one repository, bounded (digest / prompt building).
+pub async fn list_repo(conn: &Connection, repo_id: i64, limit: i64) -> Result<Vec<EdgeRow>> {
+    let mut rows = conn
+        .query(
+            &format!(
+                "SELECT {COLS} FROM call_edges e WHERE e.repo_id = ?1 ORDER BY e.id DESC LIMIT ?2"
+            ),
+            params![repo_id, limit],
+        )
+        .await?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().await? {
+        out.push(map_edge(&row)?);
+    }
+    Ok(out)
+}
+
 /// Resolve callee_id by unique function-name match for name-resolvable edges.
 /// Idempotent; run after symbol replacements.
 pub async fn resolve_by_name(conn: &Connection, repo_id: i64) -> Result<u64> {
-    Ok(conn.execute(
-        "UPDATE call_edges SET callee_id = (
+    Ok(conn
+        .execute(
+            "UPDATE call_edges SET callee_id = (
              SELECT s.id FROM symbols s
              WHERE s.repo_id = call_edges.repo_id
                AND (s.name = call_edges.callee_name OR s.qual_path = call_edges.callee_name)
@@ -70,22 +92,39 @@ pub async fn resolve_by_name(conn: &Connection, repo_id: i64) -> Result<u64> {
                AND (s2.name = call_edges.callee_name OR s2.qual_path = call_edges.callee_name)
                AND s2.kind IN ('function','method','closure')
            ) = 1",
-        params![repo_id],
-    )
-    .await?)
+            params![repo_id],
+        )
+        .await?)
 }
 
 pub async fn for_caller(conn: &Connection, caller_id: i64) -> Result<Vec<EdgeRow>> {
-    query_edges(conn, "e.caller_id = ?1 ORDER BY e.id", vec![caller_id.into()]).await
+    query_edges(
+        conn,
+        "e.caller_id = ?1 ORDER BY e.id",
+        vec![caller_id.into()],
+    )
+    .await
 }
 
 pub async fn for_callee(conn: &Connection, callee_id: i64) -> Result<Vec<EdgeRow>> {
-    query_edges(conn, "e.callee_id = ?1 ORDER BY e.id", vec![callee_id.into()]).await
+    query_edges(
+        conn,
+        "e.callee_id = ?1 ORDER BY e.id",
+        vec![callee_id.into()],
+    )
+    .await
 }
 
-async fn query_edges(conn: &Connection, cond: &str, params: Vec<libsql::Value>) -> Result<Vec<EdgeRow>> {
+async fn query_edges(
+    conn: &Connection,
+    cond: &str,
+    params: Vec<libsql::Value>,
+) -> Result<Vec<EdgeRow>> {
     let mut rows = conn
-        .query(&format!("SELECT {COLS} FROM call_edges e WHERE {cond}"), libsql::params_from_iter(params))
+        .query(
+            &format!("SELECT {COLS} FROM call_edges e WHERE {cond}"),
+            libsql::params_from_iter(params),
+        )
         .await?;
     let mut out = Vec::new();
     while let Some(row) = rows.next().await? {

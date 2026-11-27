@@ -15,6 +15,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: (id: string) => {
+          if (id.includes('node_modules/mermaid') || id.includes('node_modules/@mermaid-js')) return 'mermaid'
           if (id.includes('node_modules/@antv/')) return 'g6'
           if (
             id.includes('node_modules/antd') ||

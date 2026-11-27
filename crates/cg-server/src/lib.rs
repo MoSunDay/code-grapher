@@ -1,6 +1,7 @@
 //! cg-server: background daemon assembling API, watcher and analyzer.
 
 pub mod api;
+pub mod doc_jobs;
 pub mod index_jobs;
 pub mod state;
 pub mod ws;
@@ -65,6 +66,15 @@ pub async fn run(cfg: ServerConfig) -> Result<()> {
             client,
             analyzer_cfg,
             state.analyze_concurrency.clone(),
+        );
+    }
+
+    let doc_interval = doc_jobs::interval_from_env();
+    if !doc_interval.is_zero() {
+        doc_jobs::spawn_periodic(state.clone(), doc_interval);
+        tracing::info!(
+            interval_secs = doc_interval.as_secs(),
+            "periodic repo-understanding refresh enabled"
         );
     }
 

@@ -60,7 +60,11 @@ fn draft_creates_open_mr_then_approve_merges() {
         root,
         &repo_id,
         NAME,
-        &ops::ApproveParams { reviewer: "alice", note: Some("looks good"), expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "alice",
+            note: Some("looks good"),
+            expected_tip: None,
+        },
     )
     .unwrap();
     assert!(!outcome.merge_commit.is_empty());
@@ -70,13 +74,16 @@ fn draft_creates_open_mr_then_approve_merges() {
     assert_eq!(mrs[0].state, ops::MrState::Merged);
     assert_eq!(mrs[0].reviewer.as_deref(), Some("alice"));
     assert_eq!(mrs[0].ahead, 0, "merged branch is contained in main");
-    assert_eq!(mrs[0].changelog.as_deref(), Some(outcome.changelog.as_str()));
+    assert_eq!(
+        mrs[0].changelog.as_deref(),
+        Some(outcome.changelog.as_str())
+    );
 
     // main tree now holds the files with stable badges
     let tree = ops::tree(root, &repo_id, None).unwrap();
-    assert!(tree
-        .iter()
-        .any(|f| f.path == "docs/AST解析与领域模型/overview.md" && f.state == ops::FileBadge::Stable));
+    assert!(tree.iter().any(
+        |f| f.path == "docs/AST解析与领域模型/overview.md" && f.state == ops::FileBadge::Stable
+    ));
 
     // changelog entry exists on main
     let log = ops::changelog(root, &repo_id).unwrap();
@@ -88,7 +95,11 @@ fn draft_creates_open_mr_then_approve_merges() {
         root,
         &repo_id,
         NAME,
-        &ops::ApproveParams { reviewer: "bob", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "bob",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap_err();
     assert!(err.to_string().contains("already merged"));
@@ -119,7 +130,14 @@ fn identical_refresh_is_noop_and_changes_commit() {
 fn refresh_absorbs_main_but_never_deletes_other_mrs_docs() {
     let (dir, repo_id) = setup();
     let root = dir.path();
-    ops::draft(root, &repo_id, "one", &files(&[("docs/one/a.md", "1\n")]), None).unwrap();
+    ops::draft(
+        root,
+        &repo_id,
+        "one",
+        &files(&[("docs/one/a.md", "1\n")]),
+        None,
+    )
+    .unwrap();
     ops::draft(
         root,
         &repo_id,
@@ -132,34 +150,60 @@ fn refresh_absorbs_main_but_never_deletes_other_mrs_docs() {
         root,
         &repo_id,
         "one",
-        &ops::ApproveParams { reviewer: "r1", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r1",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
 
     // refresh "two" without old.md
-    ops::draft(root, &repo_id, "two", &files(&[("docs/two/b.md", "2\n")]), None).unwrap();
+    ops::draft(
+        root,
+        &repo_id,
+        "two",
+        &files(&[("docs/two/b.md", "2\n")]),
+        None,
+    )
+    .unwrap();
     let tree = ops::tree(root, &repo_id, Some("two")).unwrap();
-    assert!(tree.iter().any(|f| f.path == "docs/one/a.md"), "branch absorbed main");
     assert!(
-        tree.iter().any(|f| f.path == "docs/two/b.md" && f.state == ops::FileBadge::Draft),
+        tree.iter().any(|f| f.path == "docs/one/a.md"),
+        "branch absorbed main"
+    );
+    assert!(
+        tree.iter()
+            .any(|f| f.path == "docs/two/b.md" && f.state == ops::FileBadge::Draft),
         "own changed file is draft"
     );
     assert!(
-        tree.iter().any(|f| f.path == "docs/one/a.md" && f.state == ops::FileBadge::Stable),
+        tree.iter()
+            .any(|f| f.path == "docs/one/a.md" && f.state == ops::FileBadge::Stable),
         "other MR's file is stable"
     );
-    assert!(!tree.iter().any(|f| f.path == "docs/two/old.md"), "stale file removed");
+    assert!(
+        !tree.iter().any(|f| f.path == "docs/two/old.md"),
+        "stale file removed"
+    );
 
     // approving "two" merges cleanly and keeps "one"'s docs on main
     ops::approve(
         root,
         &repo_id,
         "two",
-        &ops::ApproveParams { reviewer: "r2", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r2",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
     let tree = ops::tree(root, &repo_id, None).unwrap();
-    assert!(tree.iter().any(|f| f.path == "docs/one/a.md"), "other MR docs survive");
+    assert!(
+        tree.iter().any(|f| f.path == "docs/one/a.md"),
+        "other MR docs survive"
+    );
     assert!(tree.iter().any(|f| f.path == "docs/two/b.md"));
     let changelog = ops::changelog(root, &repo_id).unwrap();
     assert_eq!(changelog.len(), 2);
@@ -194,7 +238,14 @@ fn draft_paths_outside_own_namespace_are_rejected() {
 fn expected_tip_and_expected_name_guards() {
     let (dir, repo_id) = setup();
     let root = dir.path();
-    ops::draft(root, &repo_id, "guard", &files(&[("docs/guard/g.md", "v1\n")]), None).unwrap();
+    ops::draft(
+        root,
+        &repo_id,
+        "guard",
+        &files(&[("docs/guard/g.md", "v1\n")]),
+        None,
+    )
+    .unwrap();
     let err = ops::draft(
         root,
         &repo_id,
@@ -209,7 +260,11 @@ fn expected_tip_and_expected_name_guards() {
         root,
         &repo_id,
         "guard",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: Some("deadbeef") },
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: Some("deadbeef"),
+        },
     )
     .unwrap_err();
     assert!(err.to_string().contains("tip changed"), "{err}");
@@ -249,7 +304,11 @@ fn commits_endpoint_spans_open_and_merged() {
         root,
         &repo_id,
         "c",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
     let merged = ops::commits(root, &repo_id, "c").unwrap();
@@ -260,24 +319,55 @@ fn commits_endpoint_spans_open_and_merged() {
 fn reapprove_after_new_draft_reopens_mr() {
     let (dir, repo_id) = setup();
     let root = dir.path();
-    ops::draft(root, &repo_id, "loop", &files(&[("docs/loop/a.md", "1\n")]), None).unwrap();
-    ops::approve(
+    ops::draft(
         root,
         &repo_id,
         "loop",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: None },
+        &files(&[("docs/loop/a.md", "1\n")]),
+        None,
     )
     .unwrap();
-    assert_eq!(ops::mrs(root, &repo_id).unwrap()[0].state, ops::MrState::Merged);
-    ops::draft(root, &repo_id, "loop", &files(&[("docs/loop/a.md", "2\n")]), None).unwrap();
-    assert_eq!(ops::mrs(root, &repo_id).unwrap()[0].state, ops::MrState::Open);
     ops::approve(
         root,
         &repo_id,
         "loop",
-        &ops::ApproveParams { reviewer: "r", note: None, expected_tip: None },
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: None,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        ops::mrs(root, &repo_id).unwrap()[0].state,
+        ops::MrState::Merged
+    );
+    ops::draft(
+        root,
+        &repo_id,
+        "loop",
+        &files(&[("docs/loop/a.md", "2\n")]),
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        ops::mrs(root, &repo_id).unwrap()[0].state,
+        ops::MrState::Open
+    );
+    ops::approve(
+        root,
+        &repo_id,
+        "loop",
+        &ops::ApproveParams {
+            reviewer: "r",
+            note: None,
+            expected_tip: None,
+        },
     )
     .unwrap();
     assert_eq!(ops::changelog(root, &repo_id).unwrap().len(), 2);
-    assert!(ops::diff(root, &repo_id, "loop").unwrap().is_empty(), "merged == main");
+    assert!(
+        ops::diff(root, &repo_id, "loop").unwrap().is_empty(),
+        "merged == main"
+    );
 }

@@ -13,9 +13,7 @@ pub mod ops;
 pub mod paths;
 
 pub use git_url::{canonical_git_url, feature_repo_id, repo_id_from_git_url, sha256_hex};
-pub use model::{
-    mr_branch, mr_name_from_branch, validate_feature_name, MAX_FEATURE_NAME_BYTES,
-};
+pub use model::{mr_branch, mr_name_from_branch, validate_feature_name, MAX_FEATURE_NAME_BYTES};
 pub use ops::draft::{docs_prefix, DOCS_DIR};
 pub use paths::{
     changelog_file_name, repo_dir, resolve_feature_root, validate_rel_path, validate_repo_id,

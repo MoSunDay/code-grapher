@@ -24,8 +24,26 @@ fn spaces_are_no_longer_valid() {
 #[test]
 fn reserved_and_traversal_names_fail() {
     for name in [
-        "", ".", "..", ".hidden", "_changelog", "_x", "a/b", "/a", "a/", "a.", "a..b",
-        "mr.lock", "a~b", "a^b", "a:b", "a?b", "a*b", "a[b", "a\\b", "a\nb",
+        "",
+        ".",
+        "..",
+        ".hidden",
+        "_changelog",
+        "_x",
+        "a/b",
+        "/a",
+        "a/",
+        "a.",
+        "a..b",
+        "mr.lock",
+        "a~b",
+        "a^b",
+        "a:b",
+        "a?b",
+        "a*b",
+        "a[b",
+        "a\\b",
+        "a\nb",
     ] {
         assert!(validate_feature_name(name).is_err(), "{name:?}");
     }

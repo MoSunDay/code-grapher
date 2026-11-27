@@ -163,7 +163,14 @@ mod tests {
 
     #[test]
     fn rejects_invalid_urls() {
-        for url in ["", "   ", "github.com", "file:///tmp/repo", "https:///nohost", "not a url!"] {
+        for url in [
+            "",
+            "   ",
+            "github.com",
+            "file:///tmp/repo",
+            "https:///nohost",
+            "not a url!",
+        ] {
             assert!(canonical_git_url(url).is_err(), "{url}");
         }
         assert_eq!(feature_repo_id(None), None);

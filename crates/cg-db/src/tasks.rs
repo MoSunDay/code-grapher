@@ -84,7 +84,12 @@ pub async fn complete(conn: &Connection, id: i64, result: Option<&str>) -> Resul
 }
 
 /// Fail an attempt; requeue with backoff until max attempts reached.
-pub async fn fail(conn: &Connection, id: i64, error: &str, max_attempts: i64) -> Result<TaskStatus> {
+pub async fn fail(
+    conn: &Connection,
+    id: i64,
+    error: &str,
+    max_attempts: i64,
+) -> Result<TaskStatus> {
     conn.execute(
         "UPDATE analysis_tasks SET
             attempts = attempts + 1,
@@ -94,7 +99,12 @@ pub async fn fail(conn: &Connection, id: i64, error: &str, max_attempts: i64) ->
         params![id, max_attempts, error],
     )
     .await?;
-    let mut rows = conn.query("SELECT status FROM analysis_tasks WHERE id = ?1", params![id]).await?;
+    let mut rows = conn
+        .query(
+            "SELECT status FROM analysis_tasks WHERE id = ?1",
+            params![id],
+        )
+        .await?;
     let status: Option<String> = rows.next().await?.map(|r| r.get(0)).transpose()?.flatten();
     Ok(TaskStatus::parse(&status.unwrap_or_else(|| "failed".into())).unwrap_or(TaskStatus::Failed))
 }
@@ -118,9 +128,17 @@ pub async fn retry(conn: &Connection, id: i64) -> Result<()> {
     Ok(())
 }
 
-pub async fn list(conn: &Connection, repo_id: i64, status: Option<TaskStatus>, limit: i64) -> Result<Vec<TaskRow>> {
+pub async fn list(
+    conn: &Connection,
+    repo_id: i64,
+    status: Option<TaskStatus>,
+    limit: i64,
+) -> Result<Vec<TaskRow>> {
     let (cond, mut p): (&str, Vec<libsql::Value>) = match status {
-        Some(s) => ("repo_id = ?1 AND status = ?2", vec![repo_id.into(), s.as_str().into()]),
+        Some(s) => (
+            "repo_id = ?1 AND status = ?2",
+            vec![repo_id.into(), s.as_str().into()],
+        ),
         None => ("repo_id = ?1", vec![repo_id.into()]),
     };
     p.push(libsql::Value::Integer(limit));

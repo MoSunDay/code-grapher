@@ -1,10 +1,8 @@
 //! CLI over the branch-model feature review store.
 
-use cg_feature::ops::{self, DraftFile};
 use cg_feature::docs_prefix;
-use cg_feature::{
-    repo_id_from_git_url, resolve_feature_root, validate_feature_name,
-};
+use cg_feature::ops::{self, DraftFile};
+use cg_feature::{repo_id_from_git_url, resolve_feature_root, validate_feature_name};
 use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -41,9 +39,15 @@ enum Command {
         mr: Option<String>,
     },
     /// Unified diff main...mr/<name>.
-    Diff { git_url: String, feature_name: String },
+    Diff {
+        git_url: String,
+        feature_name: String,
+    },
     /// Commits of one MR.
-    Commits { git_url: String, feature_name: String },
+    Commits {
+        git_url: String,
+        feature_name: String,
+    },
     /// Mirror a source directory onto mr/<name> and commit; never approves.
     Draft {
         git_url: String,
@@ -104,14 +108,25 @@ fn main() -> anyhow::Result<ExitCode> {
             let blob = ops::blob(&root, &repo_id, mr.as_deref(), &path)?;
             print!("{}", blob.content);
         }
-        Command::Diff { git_url, feature_name } => {
+        Command::Diff {
+            git_url,
+            feature_name,
+        } => {
             let repo_id = repo_id_from_git_url(&git_url)?;
             print!("{}", ops::diff(&root, &repo_id, &feature_name)?);
         }
-        Command::Commits { git_url, feature_name } => {
+        Command::Commits {
+            git_url,
+            feature_name,
+        } => {
             let repo_id = repo_id_from_git_url(&git_url)?;
             for commit in ops::commits(&root, &repo_id, &feature_name)? {
-                println!("{}\t{}\t{}", &commit.hash[..8], commit.author, commit.subject);
+                println!(
+                    "{}\t{}\t{}",
+                    &commit.hash[..8],
+                    commit.author,
+                    commit.subject
+                );
             }
         }
         Command::Draft {

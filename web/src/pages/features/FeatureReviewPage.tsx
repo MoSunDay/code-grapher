@@ -1,16 +1,17 @@
 import { ReloadOutlined } from '@ant-design/icons'
 import { Button, Empty, Space, Tabs, Typography } from 'antd'
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { RepoGitUrlModal } from '../../layout/RepoGitUrlModal'
 import { useRepo, useSelectedRepo } from '../../repo/use-repo'
 import { MrTab } from './MrTab'
-import { ViewerTab } from './ViewerTab'
+import { ViewerTab, type ViewerTabHandle } from './ViewerTab'
 
 /** 仓库理解页：查看（文件树 + 内容）与 MR 记录两个 tab。 */
 export default function FeatureReviewPage(): ReactNode {
   const [tab, setTab] = useState('viewer')
   const [mr, setMr] = useState<string | null>(null)
   const [gitUrlOpen, setGitUrlOpen] = useState(false)
+  const viewerRef = useRef<ViewerTabHandle>(null)
   const { loading } = useRepo()
   const repo = useSelectedRepo()
   const featureRepoId = repo?.feature_repo_id ?? null
@@ -64,7 +65,9 @@ export default function FeatureReviewPage(): ReactNode {
           {
             key: 'viewer',
             label: '查看',
-            children: <ViewerTab featureRepoId={featureRepoId} mr={mr} onMrChange={setMr} />,
+            children: (
+              <ViewerTab ref={viewerRef} featureRepoId={featureRepoId} mr={mr} onMrChange={setMr} />
+            ),
           },
           {
             key: 'mrs',
@@ -73,8 +76,15 @@ export default function FeatureReviewPage(): ReactNode {
               <MrTab
                 featureRepoId={featureRepoId}
                 onOpenViewer={(name) => {
-                  setMr(name)
-                  setTab('viewer')
+                  // 「查看」面板在 antd Tabs 下不销毁、一直保持挂载：必须先经它的未保存确认再切分支
+                  const open = (): void => setTab('viewer')
+                  const viewer = viewerRef.current
+                  if (viewer === null) {
+                    setMr(name)
+                    open()
+                    return
+                  }
+                  viewer.switchMr(name, open)
                 }}
               />
             ),

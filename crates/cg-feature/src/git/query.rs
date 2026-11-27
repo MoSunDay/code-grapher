@@ -72,7 +72,12 @@ pub fn changed_paths(repo: &Path, from: &str, to: &str) -> Result<Vec<String>> {
 pub fn log_range(repo: &Path, range: &str) -> Result<Vec<CommitInfo>> {
     let out = git_expect(
         repo,
-        &["log", &format!("--format=%H{FS}%an{FS}%at{FS}%P{FS}%s"), "--reverse", range],
+        &[
+            "log",
+            &format!("--format=%H{FS}%an{FS}%at{FS}%P{FS}%s"),
+            "--reverse",
+            range,
+        ],
     )?;
     let text = String::from_utf8_lossy(&out.stdout);
     let commits = text.lines().filter_map(parse_commit_line).collect();
@@ -95,7 +100,9 @@ pub fn commit_info(repo: &Path, refname: &str) -> Result<Option<CommitInfo>> {
         return Ok(None);
     }
     let line = String::from_utf8_lossy(&out.stdout);
-    Ok(parse_commit_line(line.trim()).map(std::iter::once).map(|mut i| i.next().unwrap()))
+    Ok(parse_commit_line(line.trim())
+        .map(std::iter::once)
+        .map(|mut i| i.next().unwrap()))
 }
 
 /// Parse one `--format` commit line into [`CommitInfo`].
@@ -138,7 +145,14 @@ pub fn find_merge_commit(repo: &Path, branch: &str) -> Result<Option<String>> {
 /// List `mr/*` branch names.
 /// List `mr/*` branch names.
 pub fn mr_branches(repo: &Path) -> Result<Vec<String>> {
-    let out = git_expect(repo, &["for-each-ref", "--format=%(refname:short)", "refs/heads/mr/"])?;
+    let out = git_expect(
+        repo,
+        &[
+            "for-each-ref",
+            "--format=%(refname:short)",
+            "refs/heads/mr/",
+        ],
+    )?;
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::to_string)

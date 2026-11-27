@@ -46,7 +46,12 @@ fn map_repo(row: &libsql::Row) -> Result<Repo> {
 /// Insert or refresh a repo row by path. A `None` git_url never clears an
 /// existing identity (only `set_git_url` / PATCH do): `ensure_repo` passes
 /// `None` on every CLI index run and must not undo a configured identity.
-pub async fn upsert(conn: &Connection, path: &str, name: &str, git_url: Option<&str>) -> Result<Repo> {
+pub async fn upsert(
+    conn: &Connection,
+    path: &str,
+    name: &str,
+    git_url: Option<&str>,
+) -> Result<Repo> {
     let mut rows = conn
         .query(
             "INSERT INTO repositories(path, name, git_url) VALUES (?1, ?2, ?3)
@@ -98,13 +103,29 @@ pub async fn set_git_url(conn: &Connection, id: i64, git_url: Option<&str>) -> R
 }
 
 /// Update lifecycle status (cloning|ready|failed) and optional error detail.
-pub async fn set_status(conn: &Connection, id: i64, status: &str, error: Option<&str>) -> Result<()> {
+pub async fn set_status(
+    conn: &Connection,
+    id: i64,
+    status: &str,
+    error: Option<&str>,
+) -> Result<()> {
     conn.execute(
         "UPDATE repositories SET status = ?2, error = ?3 WHERE id = ?1",
         params![id, status, error],
     )
     .await?;
     Ok(())
+}
+
+/// Find a repo by its feature identity (`sha256(canonical git_url)`).
+pub async fn find_by_feature_repo_id(
+    conn: &Connection,
+    feature_repo_id: &str,
+) -> Result<Option<Repo>> {
+    let repos = all(conn).await?;
+    Ok(repos
+        .into_iter()
+        .find(|r| feature_repo_id_of(r).as_deref() == Some(feature_repo_id)))
 }
 
 /// Find a repo by canonical git_url (identity dedup for URL registration).
@@ -159,7 +180,11 @@ pub async fn list(conn: &Connection) -> Result<Vec<RepoWithStats>> {
             .await?,
         };
         let feature_repo_id = feature_repo_id_of(&repo);
-        out.push(RepoWithStats { repo, stats, feature_repo_id });
+        out.push(RepoWithStats {
+            repo,
+            stats,
+            feature_repo_id,
+        });
     }
     Ok(out)
 }
@@ -206,6 +231,7 @@ pub async fn get_by_path(conn: &Connection, path: &str) -> Result<Option<Repo>> 
 }
 
 pub async fn delete(conn: &Connection, id: i64) -> Result<()> {
-    conn.execute("DELETE FROM repositories WHERE id = ?1", params![id]).await?;
+    conn.execute("DELETE FROM repositories WHERE id = ?1", params![id])
+        .await?;
     Ok(())
 }

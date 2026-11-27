@@ -35,7 +35,10 @@ pub async fn list(
     Ok(Json(serde_json::json!({ "total": total, "symbols": list })))
 }
 
-pub async fn detail(State(state): State<AppState>, Path(id): Path<i64>) -> Result<Json<serde_json::Value>, StatusCode> {
+pub async fn detail(
+    State(state): State<AppState>,
+    Path(id): Path<i64>,
+) -> Result<Json<serde_json::Value>, StatusCode> {
     let sym = symbols::get(&state.db, id)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -63,14 +66,23 @@ async fn join_counterparts(
 ) -> Vec<serde_json::Value> {
     let mut out = Vec::with_capacity(list.len());
     for e in list {
-        let other_id = if is_caller_side { Some(e.caller_id) } else { e.callee_id };
+        let other_id = if is_caller_side {
+            Some(e.caller_id)
+        } else {
+            e.callee_id
+        };
         let other = match other_id {
             Some(oid) => symbols::get(db, oid).await.ok().flatten(),
             None => None,
         };
         let mut v = serde_json::to_value(e).unwrap_or_default();
         let key = if is_caller_side { "caller" } else { "callee" };
-        v.as_object_mut().map(|m| m.insert(key.into(), serde_json::to_value(other).unwrap_or(serde_json::Value::Null)));
+        v.as_object_mut().map(|m| {
+            m.insert(
+                key.into(),
+                serde_json::to_value(other).unwrap_or(serde_json::Value::Null),
+            )
+        });
         out.push(v);
     }
     out
@@ -137,5 +149,7 @@ pub async fn graph(
             })
         })
         .collect();
-    Ok(Json(serde_json::json!({ "nodes": nodes, "edges": edge_views, "root": root.id })))
+    Ok(Json(
+        serde_json::json!({ "nodes": nodes, "edges": edge_views, "root": root.id }),
+    ))
 }

@@ -18,7 +18,7 @@ spec:
     spec:
       nodeSelector:
         kubernetes.io/hostname: m          # hostNetwork + hostPath 绑定本节点
-      hostNetwork: true                    # 直接用宿主网络：7800 对外 + 127.0.0.1:34096 opencode
+      hostNetwork: true                    # 直接用宿主网络：7800 对外 + 127.0.0.1:18081 opencode-cg
       dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 15
       containers:
@@ -33,7 +33,7 @@ spec:
             - name: CG_WEB_DIST
               value: /app/web/dist
             - name: OPENCODER_SERVER_URL
-              value: http://192.168.31.159:18081
+              value: http://127.0.0.1:18081   # 宿主 opencode-cg.service（deploy/systemd/opencode-cg.service）
             - name: CG_ANALYZE_CONCURRENCY
               value: "0"
             - name: OPENCODER_API_KEY      # 来自 kubectl create secret（不入库）

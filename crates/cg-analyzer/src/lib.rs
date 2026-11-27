@@ -4,6 +4,9 @@ pub mod context;
 pub mod opencode;
 pub mod prompt;
 pub mod scheduler;
+pub mod understanding;
 
 pub use opencode::OpencodeClient;
-pub use scheduler::{enqueue_all, run_once, run_task, spawn_scheduler, AnalyzerConfig, TaskSummary};
+pub use scheduler::{
+    enqueue_all, run_once, run_task, spawn_scheduler, AnalyzerConfig, TaskSummary,
+};

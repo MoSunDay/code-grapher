@@ -9,12 +9,18 @@ pub mod symbols;
 pub mod tasks;
 
 use anyhow::{Context, Result};
-use libsql::{Connection, Builder};
+use libsql::{Builder, Connection};
 
 /// Embedded migrations: (name, sql) applied in order.
 const MIGRATIONS: &[(&str, &str)] = &[
-    ("0001_init", include_str!("../../../migrations/0001_init.sql")),
-    ("0002_repo_status", include_str!("../../../migrations/0002_repo_status.sql")),
+    (
+        "0001_init",
+        include_str!("../../../migrations/0001_init.sql"),
+    ),
+    (
+        "0002_repo_status",
+        include_str!("../../../migrations/0002_repo_status.sql"),
+    ),
 ];
 
 /// Open a local file database.
@@ -25,7 +31,8 @@ pub async fn open_local(path: &std::path::Path) -> Result<Connection> {
         .context("open local libsql database")?;
     let conn = db.connect()?;
     conn.execute("PRAGMA foreign_keys = ON", ()).await?;
-    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;").await?;
+    conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
+        .await?;
     Ok(conn)
 }
 
@@ -98,7 +105,13 @@ mod tests {
         let conn = open_local(&dir.path().join("t.db")).await.unwrap();
         migrate(&conn).await.unwrap();
         migrate(&conn).await.unwrap();
-        let n = count(&conn, "SELECT COUNT(*) FROM sqlite_master WHERE type='table'", vec![]).await.unwrap();
+        let n = count(
+            &conn,
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table'",
+            vec![],
+        )
+        .await
+        .unwrap();
         assert!(n >= 7, "expected schema tables, got {n}");
     }
 }

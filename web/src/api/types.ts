@@ -265,6 +265,9 @@ export type WsEvent =
   | AnalyzeEnqueuedEvent
   | ConfigUpdatedEvent
   | LaggedEvent
+  | DocProgressEvent
+  | DocDoneEvent
+  | DocFailedEvent
 
 export function toId(value: string): Id {
   const n = Number(value)
@@ -316,6 +319,15 @@ export interface BlobContent {
   render: RenderHint
 }
 
+export interface FeatureEditResult {
+  repo_id: string
+  name: string
+  path: string
+  outcome: 'draft' | 'noop'
+  commit: string | null
+  tip: string
+}
+
 export interface MrCommit {
   hash: string
   author: string
@@ -357,4 +369,58 @@ export interface ChangelogEntry {
 export interface ChangelogList {
   repo_id: string
   changelog: ChangelogEntry[]
+}
+
+/** GET /features/{id}/generate → { repo_id, status }；仓库理解文档生成任务快照 */
+export interface DocStatus {
+  running: boolean
+  stage: string
+  doc: string
+  done: number
+  total: number
+  message: string
+  last_outcome: string | null
+  last_error: string | null
+  updated_at: number | null
+}
+
+/** POST /features/{id}/generate；started=false 表示已有任务在运行（此时 running=true） */
+export interface DocGenerateResult {
+  repo_id: string
+  ok: boolean
+  started: boolean
+  running: boolean
+}
+
+export type DocStage = 'digest' | 'generate' | 'write' | 'queued'
+export type DocOutcome = 'draft' | 'noop'
+
+export interface DocProgressEvent {
+  type: 'doc_progress'
+  repo_id: Id
+  feature_repo_id: string
+  stage: DocStage
+  doc: string
+  done: number
+  total: number
+  message: string
+}
+
+export interface DocDoneEvent {
+  type: 'doc_done'
+  repo_id: Id
+  feature_repo_id: string
+  feature: string
+  outcome: DocOutcome
+  files: number
+  commit: string | null
+  model: string | null
+  duration_ms: number
+}
+
+export interface DocFailedEvent {
+  type: 'doc_failed'
+  repo_id: Id
+  feature_repo_id: string
+  error: string
 }
