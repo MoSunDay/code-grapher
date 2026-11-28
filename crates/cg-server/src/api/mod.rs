@@ -67,6 +67,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/config", get(config).put(update_config))
         .route("/api/health", get(health))
         .route("/ws/events", get(crate::ws::ws_handler))
+        .merge(crate::tools::routes())
         .layer(CorsLayer::permissive())
         .with_state(state)
 }

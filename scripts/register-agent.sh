@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Register the code-grapher repo-understanding agent + skill on the opencoder
+# control plane (idempotent: only changed resources are re-uploaded).
+#
+# usage: scripts/register-agent.sh [--print]
+#   --print        only emit the agent bundle JSON (no control-plane contact)
+#   CG_RELEASE=1   run the release build of cg-cli instead of debug
+#
+# Credentials never live in this file: the operator's environment must export
+# OPENCODER_SERVER_URL and OPENCODER_API_KEY (docs/opencode-server.md); the
+# token is passed to curl/cargo through the environment and never echoed.
+set -euo pipefail
+
+usage() {
+  echo "usage: $0 [--print]" >&2
+}
+
+print=0
+for arg in "$@"; do
+  case "$arg" in
+    --print) print=1 ;;
+    -h | --help)
+      usage
+      exit 0
+      ;;
+    *)
+      usage
+      exit 64
+      ;;
+  esac
+done
+
+# `--print` is offline; a real registration needs the control plane.
+if [ "$print" -eq 0 ]; then
+  for name in OPENCODER_SERVER_URL OPENCODER_API_KEY; do
+    if [ -z "${!name:-}" ]; then
+      echo "$0: $name must be set in the environment" >&2
+      exit 77
+    fi
+  done
+fi
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$root"
+
+profile=()
+if [ "${CG_RELEASE:-0}" = "1" ]; then
+  profile=(--release)
+fi
+cargo run -q -p cg-cli ${profile[@]+"${profile[@]}"} -- agent-register "$@"
+if [ "$print" -eq 1 ]; then
+  exit 0
+fi
+
+# Optional: show what the control plane now knows. Best effort only.
+if command -v curl >/dev/null 2>&1; then
+  echo "registered agents on ${OPENCODER_SERVER_URL}:"
+  list=$(curl -sS --max-time 30 --fail \
+    -H "Authorization: Bearer ${OPENCODER_API_KEY}" \
+    -H "Accept: application/json" \
+    "${OPENCODER_SERVER_URL%/}/api/agents") || {
+    echo "  (could not list agents: curl failed)" >&2
+    exit 0
+  }
+  if command -v jq >/dev/null 2>&1; then
+    printf '%s\n' "$list" | jq -r '.agents[]? | "  \(.name)"'
+  else
+    printf '  %s\n' "$list"
+  fi
+fi

@@ -1,0 +1,310 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/tools/1",
+  "title": "code-grapher understanding tool gateway manifest",
+  "description": "Superset of `cg_analyzer::understanding::tools::manifest()` (crates/cg-analyzer/src/understanding/tools/mod.rs): same `schema`, `transport` and `tools[].name` list/order as `TOOL_NAMES`, plus the call convention, per-tool `args` JSON Schemas, bounded `returns` and the error object (`$defs.error`). `GET /api/tools/manifest` serves the smaller runtime manifest with `ok:true` and `endpoint` added. Every `args` schema follows JSON Schema draft 2020-12; unknown argument keys are ignored by the gateway. `args`/`returns` reference `#/$defs/...` of this root document: validate them with the whole document as the schema resource.",
+  "schema": "code-grapher/understanding/tools/1",
+  "transport": "http",
+  "endpoint": {
+    "method": "POST",
+    "path": "/api/tools/{name}",
+    "auth": "Authorization: Bearer <session token>",
+    "body": "JSON object of arguments; an empty body or `null` means no arguments (anything else is `bad_request`)",
+    "success": { "status": 200, "body": "tool-specific result object (`tools[].returns`)" },
+    "failure": { "status": "see `errors`", "body": { "$ref": "#/$defs/error" } }
+  },
+  "errors": {
+    "bad_request": { "status": 400, "meaning": "missing/invalid argument, non-object body, unknown tool name" },
+    "unauthorized": { "status": 401, "meaning": "missing bearer token, or token unknown/revoked (job already finished or server restarted)" },
+    "forbidden": { "status": 403, "meaning": "path escapes `docs/<feature>/`, absolute path, unsafe component" },
+    "not_found": { "status": 404, "meaning": "unknown module/file, or the token's repository identity no longer exists" },
+    "too_large": { "status": 413, "meaning": "artifact > 256 KiB or `.md` > 400 lines" },
+    "invalid_tree": { "status": 422, "meaning": "layout violations; `error` joins every `path: message` with `; `" },
+    "internal": { "status": 500, "meaning": "database/filesystem failure, unknown symbol `kind`, unreadable file" }
+  },
+  "tools": [
+    {
+      "name": "repo_overview",
+      "description": "Bounded repository digest: size, languages, largest files.",
+      "args": { "type": "object", "description": "No arguments." },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "repo": { "type": "string" },
+          "file_count": { "type": "integer", "minimum": 0 },
+          "loc_total": { "type": "integer", "minimum": 0 },
+          "symbol_total": { "type": "integer", "minimum": 0 },
+          "edge_total": { "type": "integer", "minimum": 0, "maximum": 5000, "description": "Bounded edge count (`edge_cap`)." },
+          "edge_cap": { "const": 5000 },
+          "languages": {
+            "type": "array", "maxItems": 8,
+            "description": "`[lang, file_count]` pairs sorted by count desc, then name.",
+            "items": { "type": "array", "prefixItems": [{ "type": "string" }, { "type": "integer", "minimum": 0 }], "items": false }
+          },
+          "top_files": {
+            "type": "array", "maxItems": 10,
+            "items": { "type": "object", "required": ["path", "loc", "symbols"], "properties": { "path": { "type": "string" }, "loc": { "type": "integer" }, "symbols": { "type": "integer" } } }
+          },
+          "limits": { "type": "object", "properties": { "modules": { "type": "integer" }, "symbols": { "type": "integer" }, "edges": { "type": "integer" } } }
+        }
+      }
+    },
+    {
+      "name": "list_modules",
+      "description": "Modules derived from indexed paths, with suggested doc paths.",
+      "args": {
+        "type": "object",
+        "properties": {
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50, "description": "Clamped to 1..50; non-integers fall back to the default." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "integer", "minimum": 0 },
+          "returned": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" },
+          "modules": {
+            "type": "array", "maxItems": 50,
+            "description": "Sorted by `loc` desc, then name.",
+            "items": {
+              "type": "object",
+              "required": ["name", "files", "loc", "symbols", "suggested_path"],
+              "properties": {
+                "name": { "type": "string" },
+                "files": { "type": "integer" },
+                "loc": { "type": "integer" },
+                "symbols": { "type": "integer" },
+                "suggested_path": { "type": "string", "description": "`modules/<name>.md`, or `modules/gNN/<name>.md` when the repository has more than 10 modules (≤10 per group)." }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "list_symbols",
+      "description": "Symbols filtered by module, file, kind and keyword.",
+      "args": {
+        "type": "object",
+        "properties": {
+          "module": { "type": "string", "description": "Exact module name as returned by `list_modules`." },
+          "file": { "type": "string", "description": "Exact repository-relative file path." },
+          "kind": { "$ref": "#/$defs/symbolKind", "description": "Empty string = any kind. An unknown value currently surfaces as `internal` (500)." },
+          "q": { "type": "string", "description": "Keyword substring match on the symbol name; empty = no filter." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 100, "description": "Clamped to 1..100; keep it small (20–40) because the response stays in the session context." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "total": { "type": "integer", "minimum": 0 },
+          "returned": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" },
+          "symbols": {
+            "type": "array", "maxItems": 100,
+            "description": "Sorted by `qual_path`.",
+            "items": {
+              "type": "object",
+              "required": ["kind", "name", "qual_path", "file", "line", "is_pub"],
+              "properties": {
+                "kind": { "$ref": "#/$defs/symbolKind" },
+                "name": { "type": "string" },
+                "qual_path": { "type": "string" },
+                "file": { "type": ["string", "null"] },
+                "line": { "type": "integer" },
+                "is_pub": { "type": "boolean" }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "call_chains",
+      "description": "Call edges of one module or symbol.",
+      "args": {
+        "type": "object",
+        "properties": {
+          "module": { "type": "string", "description": "Edges whose caller lies in this module." },
+          "symbol": { "type": "string", "description": "Edges whose caller matches this `qual_path` or `name`; takes precedence over `module`." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 50, "description": "Clamped to 1..50." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "description": "`total` equals `returned` and `truncated` is always false in the current implementation (edges are taken from a repository-wide list bounded to 5000).",
+        "properties": {
+          "total": { "type": "integer", "minimum": 0 },
+          "returned": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean" },
+          "edges": {
+            "type": "array", "maxItems": 50,
+            "items": {
+              "type": "object",
+              "required": ["from", "from_file", "to", "kind", "source"],
+              "properties": {
+                "from": { "type": "string", "description": "Caller `qual_path`." },
+                "from_file": { "type": "string" },
+                "to": { "type": "string", "description": "Callee `qual_path`, or the raw callee name when unresolved." },
+                "kind": { "$ref": "#/$defs/edgeKind" },
+                "source": { "enum": ["ast", "llm"] }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "read_file",
+      "description": "Bounded head (<=32 KiB) of an indexed file.",
+      "args": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "description": "Repository-relative path of an indexed file (must exist inside the checkout). A path that is not indexed or no longer exists currently surfaces as `internal` (500), not `not_found`." },
+          "max_bytes": { "type": "integer", "minimum": 256, "maximum": 32768, "default": 4096, "description": "Clamped to 256..32768 (4 KiB default, 32 KiB max)." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "lang": { "type": ["string", "null"] },
+          "loc": { "type": "integer" },
+          "bytes": { "type": "integer", "description": "Length of the returned `content`." },
+          "truncated": { "type": "boolean", "description": "The file is larger than the returned head." },
+          "content": { "type": "string" }
+        }
+      }
+    },
+    {
+      "name": "ensure_module_chain",
+      "description": "Deterministically write modules/<m>/chain.json.",
+      "args": {
+        "type": "object",
+        "required": ["module"],
+        "properties": {
+          "module": { "type": "string", "minLength": 1, "description": "Module name (`layout::module_of`); a module without indexed files is `not_found`." },
+          "path": { "type": "string", "description": "Target directory relative to `docs/<feature>/`; defaults to `modules/<module>`. The file written is `<path>/chain.json`." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "path": { "type": "string", "description": "`<path>/chain.json` relative to `docs/<feature>/`." },
+          "stats": { "$ref": "#/$defs/chainStats" },
+          "truncated": { "type": "boolean" }
+        }
+      }
+    },
+    {
+      "name": "ensure_index_md",
+      "description": "Write a directory index.md when it is missing.",
+      "args": {
+        "type": "object",
+        "properties": {
+          "dir": { "type": "string", "description": "Directory relative to `docs/<feature>/` (trailing `/` ignored); empty = feature root. Absolute paths or `..` are `forbidden`." },
+          "entries": {
+            "type": "array",
+            "description": "Index rows (see docs/schemas/index.json); omitted = derived from the directory listing. Ignored when the index already exists.",
+            "items": { "$ref": "#/$defs/indexEntry" }
+          }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "created": { "type": "boolean", "description": "false when the file already existed (left untouched)." },
+          "path": { "type": "string", "description": "`<dir>/index.md` relative to `docs/<feature>/`." },
+          "objects": { "type": "integer", "description": "Number of entries rendered (only when created)." }
+        }
+      }
+    },
+    {
+      "name": "write_artifact",
+      "description": "Write one markdown/JSON artifact into the staging area.",
+      "args": {
+        "type": "object",
+        "required": ["path", "content"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "description": "Relative to `docs/<feature>/`; an optional `docs/<feature>/` prefix is stripped, any other `docs/…` prefix is `forbidden`." },
+          "content": { "type": "string", "description": "UTF-8 text, ≤ 256 KiB; `.md` files must have ≤ 400 lines (counted without a trailing newline)." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "path": { "type": "string", "description": "Normalized path relative to `docs/<feature>/`." },
+          "lines": { "type": "integer" }
+        }
+      }
+    },
+    {
+      "name": "split_markdown",
+      "description": "Split an over-long document at the 400-line limit.",
+      "args": {
+        "type": "object",
+        "required": ["path", "content"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "description": "Path of the first part, relative to `docs/<feature>/`." },
+          "content": { "type": "string", "description": "Whole document. Parts are cut greedily at ≤400 lines, preferring the last H2, then H3, then blank line at ≥100 lines into the part; later parts get a `-N` suffix (`a.md` → `a-2.md`, `a-3.md`)." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "split": { "type": "boolean", "description": "false when the content fitted into one part." },
+          "parts": { "type": "array", "items": { "type": "string" }, "description": "Written paths, first part first." },
+          "max_lines": { "const": 400 }
+        }
+      }
+    },
+    {
+      "name": "finalize_artifacts",
+      "description": "Validate the tree and mirror it to the feature draft.",
+      "args": { "type": "object", "description": "No arguments." },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "outcome": { "enum": ["draft", "noop"], "description": "`noop` = identical content already on `mr/<feature>`." },
+          "commit": { "type": ["string", "null"] },
+          "files": { "type": "integer", "description": "Number of staged files mirrored." },
+          "feature": { "type": "string" }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "error": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["error", "code", "hint"],
+      "properties": {
+        "error": { "type": "string", "description": "Human-readable message; for `invalid_tree` every violation as `path: message` joined by `; `." },
+        "code": { "enum": ["bad_request", "unauthorized", "forbidden", "not_found", "too_large", "invalid_tree", "internal"] },
+        "hint": { "type": "string", "description": "What the agent should do next." }
+      },
+      "examples": [
+        { "error": "document has 431 lines > 400", "code": "too_large", "hint": "split the document or narrow the query" },
+        { "error": "docs/仓库理解/overview.md: required document overview.md is absent", "code": "invalid_tree", "hint": "fix the listed artifacts and finalize again" }
+      ]
+    },
+    "symbolKind": { "enum": ["function", "method", "closure", "struct", "enum", "trait", "type", "const", "static", "macro", "impl", "mod"] },
+    "edgeKind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
+    "chainStats": {
+      "type": "object",
+      "properties": { "files": { "type": "integer" }, "loc": { "type": "integer" }, "symbols": { "type": "integer" }, "edges": { "type": "integer" }, "entry_points": { "type": "integer" }, "external_calls": { "type": "integer" } }
+    },
+    "indexEntry": {
+      "type": "object",
+      "required": ["title", "href"],
+      "properties": { "title": { "type": "string" }, "href": { "type": "string" }, "summary": { "type": "string", "default": "" } }
+    }
+  }
+}

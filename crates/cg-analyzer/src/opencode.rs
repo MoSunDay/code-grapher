@@ -1,7 +1,9 @@
 //! opencode server HTTP client (contract: docs/opencode-server.md).
 
 use anyhow::{anyhow, Context, Result};
+use reqwest::{Method, StatusCode};
 use serde::Deserialize;
+use serde_json::Value;
 use std::time::{Duration, Instant};
 
 #[derive(Clone)]
@@ -98,22 +100,95 @@ impl OpencodeClient {
         &self.base
     }
 
+    /// Low-level request. Transport errors fail; HTTP errors do not — the
+    /// caller decides whether a status is acceptable (409 on create/PUT means
+    /// "exists / stale baseline", not failure). An empty body yields `Null`;
+    /// a non-JSON body is kept as `Value::String` so error text is preserved.
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(StatusCode, Value)> {
+        let mut req = self
+            .http
+            .request(method.clone(), format!("{}{path}", self.base));
+        if let Some(body) = body {
+            req = req.json(body);
+        }
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        let resp = req
+            .send()
+            .await
+            .with_context(|| format!("{method} {path}"))?;
+        let status = resp.status();
+        let text = resp
+            .text()
+            .await
+            .with_context(|| format!("read {method} {path} body"))?;
+        let value = if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).unwrap_or(Value::String(text))
+        };
+        Ok((status, value))
+    }
+
+    /// `GET` that fails on non-2xx (status + body text in the message).
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
+        let (status, body) = self.send(Method::GET, path, None).await?;
+        if !status.is_success() {
+            return Err(anyhow!("GET {path} -> {status}: {}", body_text(&body)));
+        }
+        Ok(body)
+    }
+
+    /// `POST` returning status + body, for endpoints whose 4xx is meaningful.
+    pub async fn post_json_raw(&self, path: &str, body: &Value) -> Result<(StatusCode, Value)> {
+        self.send(Method::POST, path, Some(body)).await
+    }
+
+    /// `PUT` returning status + body so callers can branch on 409.
+    pub async fn put_json(&self, path: &str, body: &Value) -> Result<(StatusCode, Value)> {
+        self.send(Method::PUT, path, Some(body)).await
+    }
+
+    /// Override the primary agent for sessions created by this client.
+    pub fn with_agent(mut self, agent: Option<&str>) -> Self {
+        self.agent = agent
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty());
+        self
+    }
+
+    /// Attach a registered skill to a session (`POST /api/sessions/{id}/skill`).
+    pub async fn attach_skill(&self, session_id: &str, skill: &str) -> Result<()> {
+        let path = format!("/api/sessions/{session_id}/skill");
+        let (status, body) = self
+            .send(
+                Method::POST,
+                &path,
+                Some(&serde_json::json!({ "skill": skill })),
+            )
+            .await?;
+        if !status.is_success() {
+            return Err(anyhow!("POST {path} -> {status}: {}", body_text(&body)));
+        }
+        Ok(())
+    }
+
     async fn post_json<T: for<'de> Deserialize<'de>>(
         &self,
         path: &str,
         body: &serde_json::Value,
     ) -> Result<T> {
-        let mut req = self.http.post(format!("{}{path}", self.base)).json(body);
-        if let Some(token) = &self.token {
-            req = req.bearer_auth(token);
+        let (status, resp) = self.send(Method::POST, path, Some(body)).await?;
+        if !status.is_success() {
+            return Err(anyhow!("POST {path} -> {status}: {}", body_text(&resp)));
         }
-        let resp = req.send().await.with_context(|| format!("POST {path}"))?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("POST {path} -> {status}: {text}"));
-        }
-        Ok(resp.json::<T>().await?)
+        serde_json::from_value(resp).with_context(|| format!("decode POST {path} response"))
     }
 
     pub async fn create_session(&self, title: &str) -> Result<String> {
@@ -201,16 +276,12 @@ impl OpencodeClient {
             #[serde(default)]
             draining: Option<bool>,
         }
-        let url = format!("{}/api/sessions/{session_id}/messages", self.base);
-        let mut req = self.http.get(&url);
-        if let Some(token) = &self.token {
-            req = req.bearer_auth(token);
+        let path = format!("/api/sessions/{session_id}/messages");
+        let (status, body) = self.send(Method::GET, &path, None).await?;
+        if !status.is_success() {
+            return Err(anyhow!("fetch messages -> {status}"));
         }
-        let resp = req.send().await.context("fetch messages")?;
-        if !resp.status().is_success() {
-            return Err(anyhow!("fetch messages -> {}", resp.status()));
-        }
-        let msgs: Msgs = resp.json().await?;
+        let msgs: Msgs = serde_json::from_value(body).context("decode messages")?;
         if msgs.draining == Some(true) {
             return Ok(None);
         }
@@ -229,20 +300,35 @@ impl OpencodeClient {
             }))
     }
 
+    /// Best effort: the session is discarded even when the call fails.
     pub async fn delete_session(&self, session_id: &str) -> Result<()> {
-        let url = format!("{}/api/sessions/{session_id}", self.base);
-        let mut req = self.http.delete(&url);
-        if let Some(token) = &self.token {
-            req = req.bearer_auth(token);
-        }
-        let _ = req.send().await;
-        Ok(())
+        self.send(Method::DELETE, &format!("/api/sessions/{session_id}"), None)
+            .await
+            .map(|_| ())
     }
 
     /// One-shot: fresh session, prompt, wait for reply, cleanup.
     pub async fn complete(&self, title: &str, prompt: &str, timeout: Duration) -> Result<String> {
+        self.complete_with_skill(title, prompt, timeout, None).await
+    }
+
+    /// Like [`complete`](Self::complete), attaching a registered skill first.
+    /// A failed attach is logged, not fatal: the session still carries the
+    /// agent's system prompt.
+    pub async fn complete_with_skill(
+        &self,
+        title: &str,
+        prompt: &str,
+        timeout: Duration,
+        skill: Option<&str>,
+    ) -> Result<String> {
         let sid = self.create_session(title).await?;
         let before = chrono_now_ms();
+        if let Some(skill) = skill {
+            if let Err(e) = self.attach_skill(&sid, skill).await {
+                tracing::warn!(error = %e, "attach skill failed; continuing without it");
+            }
+        }
         let result = async {
             self.send_prompt(&sid, prompt).await?;
             self.wait_reply(&sid, before, timeout, Duration::from_millis(800))
@@ -251,6 +337,14 @@ impl OpencodeClient {
         .await;
         let _ = self.delete_session(&sid).await;
         result
+    }
+}
+
+/// Body of an error response, as text.
+fn body_text(body: &Value) -> String {
+    match body {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
     }
 }
 

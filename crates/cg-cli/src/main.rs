@@ -53,6 +53,16 @@ enum Cmd {
     Watch,
     /// Generate repository-understanding documents into the feature MR draft.
     Understand,
+    /// Register the repo-understanding agent + skill on the opencoder control
+    /// plane (idempotent: only changed resources are re-uploaded). Needs just
+    /// `OPENCODER_SERVER_URL` / `OPENCODER_API_KEY`; works with or without
+    /// `--server` and never opens the database.
+    AgentRegister {
+        /// Only emit the agent bundle JSON (prompts, skill, tool docs); the
+        /// control plane is not contacted.
+        #[arg(long)]
+        print: bool,
+    },
     /// Run LLM hidden-call analysis for pending tasks.
     Analyze {
         #[arg(long, default_value = "20")]
@@ -121,12 +131,34 @@ fn main() -> Result<()> {
 }
 
 async fn dispatch(cli: Cli, db_path: std::path::PathBuf) -> Result<()> {
+    // Before any DB/server connection: registration only talks to the opencoder
+    // control plane, so it behaves the same with or without `--server`.
+    if let Cmd::AgentRegister { print } = cli.cmd {
+        return agent_register(print).await;
+    }
     if let Some(url) = cli.server.as_deref() {
         let r = remote::Remote::new(url);
         return remote_dispatch(r, cli.repo.as_deref(), cli.cmd).await;
     }
     let conn = local::open(&db_path).await?;
     local_dispatch(conn, cli.db, cli.repo.as_deref(), cli.cmd).await
+}
+
+/// `agent-register`: `--print` dumps the bundle, otherwise registers it on the
+/// control plane and prints the `Registration` summary as JSON.
+async fn agent_register(print: bool) -> Result<()> {
+    if print {
+        return print_json(cg_analyzer::understanding::agent::bundle_json());
+    }
+    if std::env::var_os("OPENCODER_API_KEY").is_none() {
+        return Err(anyhow!(
+            "agent-register needs OPENCODER_API_KEY (and OPENCODER_SERVER_URL) in the environment"
+        ));
+    }
+    let client = cg_analyzer::OpencodeClient::from_env();
+    print_json(serde_json::to_value(
+        cg_analyzer::understanding::agent::register(&client).await?,
+    )?)
 }
 
 async fn local_dispatch(
@@ -193,6 +225,7 @@ async fn local_dispatch(
             let summaries = local::analyze(&conn, limit).await?;
             print_json(serde_json::to_value(&summaries)?)
         }
+        Cmd::AgentRegister { .. } => Err(anyhow!("agent-register is handled before dispatch")),
         Cmd::Query { what } => {
             let repo = local::resolve_repo(&conn, sel).await?;
             match what {
@@ -242,6 +275,7 @@ async fn remote_dispatch(r: remote::Remote, sel: Option<&str>, cmd: Cmd) -> Resu
         Cmd::Watch => Err(anyhow!(
             "`watch` runs locally; connect to the daemon API instead"
         )),
+        Cmd::AgentRegister { .. } => Err(anyhow!("agent-register is handled before dispatch")),
         Cmd::Analyze { .. } => {
             let id = r.repo_id(sel).await?;
             print_json(r.analyze(id).await?)

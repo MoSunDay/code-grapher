@@ -19,8 +19,21 @@ function asStrOrNull(v: unknown): string | null {
   return typeof v === 'string' ? v : null
 }
 
+/** 字符串数组字段（doc_done.warnings）：非数组视为 []，非字符串元素丢弃 */
+function asStrArray(v: unknown): string[] {
+  if (!Array.isArray(v)) return []
+  return v.filter((x): x is string => typeof x === 'string')
+}
+
 function isDocStage(v: unknown): v is DocStage {
-  return v === 'digest' || v === 'generate' || v === 'write' || v === 'queued'
+  return (
+    v === 'queued' ||
+    v === 'register' ||
+    v === 'prepare' ||
+    v === 'digest' ||
+    v === 'generate' ||
+    v === 'write'
+  )
 }
 
 /** stage 非事件必需字段：未知/缺失时退回 queued，进度 done/total/message 仍可用 */
@@ -160,6 +173,10 @@ export function parseWsEvent(raw: unknown): WsEvent | null {
         commit: asStrOrNull(raw.commit),
         model: asStrOrNull(raw.model),
         duration_ms: asNum(raw.duration_ms) ?? 0,
+        // 旧服务端不发 mode：pipeline 模式是唯一曾存在的模式，按其理解
+        mode: raw.mode === 'agent' ? 'agent' : 'pipeline',
+        agent: asStrOrNull(raw.agent),
+        warnings: asStrArray(raw.warnings),
       }
     }
     case 'doc_failed': {

@@ -4,6 +4,7 @@ pub mod api;
 pub mod doc_jobs;
 pub mod index_jobs;
 pub mod state;
+pub mod tools;
 pub mod ws;
 
 use anyhow::Result;

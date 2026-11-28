@@ -1,7 +1,10 @@
 //! Embedded (local) mode: commands run against a local/remote db directly.
 
 use anyhow::{anyhow, Context, Result};
+use cg_analyzer::understanding::{self, DocConfig, DocProgress, DocResult, Mode, ToolEndpoint};
+use cg_analyzer::OpencodeClient;
 use cg_core::model::Repo;
+use cg_db::repos::feature_repo_id_of;
 use cg_db::{edges, files, repos, runs, symbols};
 use libsql::Connection;
 
@@ -172,18 +175,68 @@ pub async fn watch(conn: Connection, repo: Repo) -> Result<()> {
 }
 
 /// Generate understanding documents and mirror them onto the feature draft.
+/// Agent mode boots a loopback-only, ephemeral-port tool gateway for the run
+/// (so the CLI never needs the daemon's fixed port); pipeline mode needs none.
 pub async fn understand(
     conn: &Connection,
     repo: &Repo,
     feature_root: &std::path::Path,
 ) -> Result<serde_json::Value> {
     let client = cg_analyzer::OpencodeClient::from_env();
-    let cfg = cg_analyzer::understanding::DocConfig::from_env();
-    let progress = |p: cg_analyzer::understanding::DocProgress| {
+    let cfg = DocConfig::from_env();
+    let progress = |p: DocProgress| {
         eprintln!("[{}/{}] {} {}", p.done, p.total, p.stage, p.message);
     };
-    let result =
-        cg_analyzer::understanding::generate(conn, repo, feature_root, &client, &cfg, progress)
-            .await?;
+    let result = match cfg.mode {
+        Mode::Pipeline => {
+            understanding::generate(conn, repo, feature_root, &client, &cfg, None, progress).await?
+        }
+        Mode::Agent => {
+            understand_via_gateway(conn, repo, feature_root, &client, &cfg, progress).await?
+        }
+    };
     Ok(serde_json::to_value(result)?)
+}
+
+/// Agent mode: serve the tool gateway on an ephemeral loopback port, mint one
+/// session-scoped token, generate, then always revoke the token and stop the
+/// gateway (also when generation fails).
+async fn understand_via_gateway(
+    conn: &Connection,
+    repo: &Repo,
+    feature_root: &std::path::Path,
+    client: &OpencodeClient,
+    cfg: &DocConfig,
+    progress: impl Fn(DocProgress),
+) -> Result<DocResult> {
+    let state = cg_server::state::AppState::new(
+        conn.clone(),
+        cg_server::state::ServerConfig {
+            feature_root: feature_root.to_path_buf(),
+            ..Default::default()
+        },
+    );
+    let gateway = cg_server::tools::serve_ephemeral(state.clone()).await?;
+    let feature_repo_id = feature_repo_id_of(repo)
+        .ok_or_else(|| anyhow!("repo has no Git URL identity; set git_url first"))?;
+    let issued = cg_server::tools::endpoint(&state, &feature_repo_id, &cfg.feature_name);
+    // The helper advertises the daemon's configured port; the agent must reach
+    // the ephemeral listener we just started instead.
+    let endpoint = ToolEndpoint {
+        base_url: gateway.base_url.clone(),
+        ..issued
+    };
+    let result = understanding::generate(
+        conn,
+        repo,
+        feature_root,
+        client,
+        cfg,
+        Some(&endpoint),
+        progress,
+    )
+    .await;
+    cg_server::tools::revoke(&state, &endpoint);
+    gateway.shutdown().await;
+    result
 }

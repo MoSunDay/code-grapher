@@ -15,6 +15,7 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
    - `model` **可选**：客户端由 `CG_LLM_MODEL` 注入（如 `ollama/qwen3:32b`）；未设置则不带该字段，用服务端默认模型
    - `kind`（会话 lane）来自 `CG_LLM_SESSION_KIND`：`agent`（默认，未设置即 `agent`）| `operator`。fleet 控制面在字段缺省时默认 `operator`，而 `operator` 强制按执行分配 Linux 身份，非 root 节点直接拒绝：HTTP 400 `{"error":"execution preflight: operator linux identity is enforced but the node cannot provision accounts"}`；`agent` lane 走普通会话执行器（无 operator 前导），无需任何特殊配置
    - `agent`（会话主 agent）来自 `CG_LLM_AGENT`：`plan`（默认，未设置即 `plan`，只读，mutating operations are intercepted）| `act`（带工具）；两个环境变量留空则省略对应字段
+   - 仓库理解 **agent 模式**的每份文档会话由客户端把 `agent` 固定为自定义 agent `cg-repo-understanding`（`OpencodeClient::with_agent`，覆盖 `CG_LLM_AGENT`），并在发送提示词前挂载 skill `repo-understanding`；`kind`/`model` 仍取自 `CG_LLM_SESSION_KIND`/`CG_LLM_MODEL`，见「Agent 与资源（已验证契约）」
    - 旧版 `opencode serve` 忽略 `kind`/`agent`
    - 响应 `{"id":"agent-<ulid>","execution":{"id":..,"kind":"agent","node_id":..,"status":"running"}}`（旧版仅 `{"id"}`）
    - 503 `{"error":"no ready online node can accept this execution"}` 为瞬时错误（节点离线/尚未 ready），客户端会重试
@@ -29,6 +30,50 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
 - 会话有上下文累积，分析任务应一函数（或一小批）一会话，用完即删
 - 提示词会附带「不要调用任何工具」的指示（`plan` agent 仍保有只读 bash 工具）
 - 401 → {"error":"unauthorized: missing or invalid token","ok":false}
+- 自定义 agent（code-grapher 的 `cg-repo-understanding`）及其 prompts/skills/tools 资源、会话挂载 skill 的契约见下文「Agent 与资源（已验证契约）」
+
+## Agent 与资源（已验证契约）
+
+opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源文件」。code-grapher 用它注册 `cg-repo-understanding`
+（`crates/cg-analyzer/src/understanding/agent.rs`，总览见 `docs/understanding.md`）。所有请求同样带 Bearer。
+
+### Agent 对象
+- `GET /api/agents` → `{agents:[{name, builtin, current:{memory, prompt, skills, tools}, description, harness, primary, references, updated_at}], ok}`
+- `POST /api/agents` body `{name}` → 201（已存在 → 409，调用方视为「已在」）
+- `GET /api/agents/:name` → 405（该路径只允许 PUT/DELETE，读取请用列表或资源接口）
+- `PUT /api/agents/:name` 接受 `current`、`harness`、`harness_profile`、`references`；未知键被静默忽略（例如传 `tool_filter` 不会生效）
+- 删除 agent 受 `catalog_in_use` 阻塞，且 prompts 不允许清空 ⇒ **已配置的 agent 实际上不可删除** ⇒ 注册必须幂等：
+  先 GET 当前资源，只在文件（路径+内容）与本地 bundle 不同时才 PUT；code-grapher 每次生成任务开始时都执行这一同步
+
+### 资源类别（memory | prompts | skills | tools）
+- 类别只允许 `memory | prompts | skills | tools`，其它 → 400 `unknown resource category`
+- `GET /api/agents/:name/resources/:cat` → `{ok, agent, category, baseline:{resource, version, revision}, versions, files:[{path, content_b64, mode}], read_only, builtin_prompt, tool_filter}`
+- `PUT /api/agents/:name/resources/:cat` body `{baseline, files:[{path, content_b64, mode}], removed:[paths]}`
+  - `baseline` 必须原样回传最近一次 GET 得到的 `baseline` 对象；过期 → 409 `resource changed; reload before saving`（重新 GET 再 PUT）
+  - `content_b64` 必须是**带填充**的标准 base64（`Zg==` 这类 `=` 不能省，控制面拒绝未填充的载荷；code-grapher 自带 `b64.rs` 实现）
+  - `mode` 为数字权限位：普通文件 384（`0o600`），可执行 493（`0o755`）；`removed` 列出要删除的路径
+- `prompts`：文件必须恰好是 `soul.md`、`how.md`、`output.md`；全部为空 → 400 `Prompt requires at least one non-empty section`
+- `skills`：`<pkg>/SKILL.md`（可附 `references/` 等文件）；会话用 `POST /api/sessions/:id/skill {skill:"<pkg>"}` 按包名挂载
+- `tools`：只是一个带「可执行位」（mode `0o111`）开关的普通文件存储，文件**不会**变成可调用工具。code-grapher 仅在此放
+  `manifest.json` + `README.md` 作为网关参考文档；真正的工具走 HTTP 网关（`POST <cg-server>/api/tools/<name>`，见 `docs/api.md`）
+
+### tool_filter（工具过滤）
+- 内建 `plan` agent 的 `tool_filter` 为 `{Allow:[bash, task, question]}`
+- 自定义 agent 固定获得内建工具 `bash, edit, ls, read, search, task, view_image`；**没有**为自定义 agent 设置 `tool_filter` 的 API
+  （已验证：`PUT /api/agents/:name` 忽略它；`/api/config` → route not found；`POST /api/skills` / `POST /api/todo/tools` → 405）
+- 配置域 `mcp.json / cli.json / skills.json / schedules.json` 以文件形式存在于节点 workdir（**未验证**）
+  ⇒ 因此 code-grapher 的 agent 通过 bash + curl 调用 HTTP 工具网关访问代码图谱，而不是原生工具
+
+### 会话与 skill
+- `POST /api/sessions` body `{title, agent:"<自定义 agent>", kind:"agent", model?}` → `{id:"agent-<ulid>", execution}`
+- `POST /api/sessions/:id/skill` body `{skill}` → `{ok:true, skill}`
+- `GET /api/sessions/:id/subagents` → `{tasks:[]}`
+- `DELETE /api/sessions/:id` 正常清理会话
+
+### 局限（设计据此取舍）
+- 经 `/skill` 把 skill 注入会话上下文只在 HTTP 层得到确认（`ok:true`），模型是否据此改变行为未经端到端验证 ⇒ code-grapher 的任务提示词会重复关键规则（`how.md` + 每任务「约束」段）
+- agent 以 `oc-cg` 身份在 `/data2/cg-llm` 运行，**没有仓库文件权限** ⇒ 所有仓库事实都经网关获取（`repo_overview` / `list_*` / `read_file` 等）
+- 尚无原生 MCP 工具桥：manifest 标注 `transport: http`，工具调用即 HTTP 请求
 
 ## code-grapher 专用实例（opencoder fleet）
 

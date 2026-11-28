@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/index-entry/1",
+  "title": "IndexEntry",
+  "description": "One row of a generated directory `index.md` (`layout::IndexEntry`, crates/cg-analyzer/src/understanding/layout.rs). It is the shape of the `entries[]` argument of the `ensure_index_md` tool; rows without a string `title` or `href` are dropped silently. Rendering rule (`layout::render_index_md`): line 1 is `# <last path segment of the directory>` (the feature root renders `# 文档导航`); every non-root directory then gets `- [返回上级](../index.md)`; next comes `本目录共 N 个对象（上限 10）。` where N is the number of entries; then one line per entry, `- [title](href) — summary` (the ` — summary` suffix is omitted when `summary` is empty), at most 10 entries (MAX_OBJECTS); when more than 10 entries are given, only the first 10 are listed and the file ends with `> 还有 K 个对象未列出，请按目录分组（每组 ≤10）。` (K = entries − 10). `finalize_artifacts` counts the `- [` lines of an index (excluding 返回上级) and rejects more than 10 with `too_many_objects`, so callers must group larger sets into `gNN/` sub-directories instead of passing more than 10 entries. When `entries` is omitted, the tool derives them from the directory listing (title = href = file name, empty summary).",
+  "type": "object",
+  "required": ["title", "href"],
+  "properties": {
+    "title": {
+      "type": "string",
+      "description": "Link text, e.g. the document title."
+    },
+    "href": {
+      "type": "string",
+      "description": "Link target relative to the directory of the `index.md` (file name, sub-directory path, or `<dir>/index.md`)."
+    },
+    "summary": {
+      "type": "string",
+      "default": "",
+      "description": "One-sentence summary appended after an em dash; may be empty."
+    }
+  },
+  "examples": [
+    { "title": "cg-core", "href": "crates/cg-core/index.md", "summary": "领域模型与 tree-sitter 解析" },
+    { "title": "overview", "href": "overview.md", "summary": "" }
+  ]
+}

@@ -2,7 +2,7 @@
 //! server: digest -> prompts -> draft on `mr/<feature>` -> noop on re-run.
 
 use cg_analyzer::opencode::OpencodeClient;
-use cg_analyzer::understanding::{self, DocConfig, DocProgress};
+use cg_analyzer::understanding::{self, DocConfig, DocProgress, Mode};
 use cg_core::{ParsedSymbol, SymbolKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -78,18 +78,26 @@ async fn generate_writes_draft_and_repeats_as_noop() {
     let cfg = DocConfig {
         feature_name: "测试理解".into(),
         timeout: Duration::from_secs(10),
+        mode: Mode::Pipeline,
     };
     let root = dir.path().join("feature");
     std::fs::create_dir_all(&root).unwrap();
 
     let events = Arc::new(Mutex::new(Vec::new()));
     let sink = events.clone();
-    let result =
-        understanding::generate(&db, &repo, &root, &client, &cfg, move |p: DocProgress| {
+    let result = understanding::generate(
+        &db,
+        &repo,
+        &root,
+        &client,
+        &cfg,
+        None,
+        move |p: DocProgress| {
             sink.lock().unwrap().push(p);
-        })
-        .await
-        .unwrap();
+        },
+    )
+    .await
+    .unwrap();
 
     assert_eq!(result.outcome, "draft");
     assert_eq!(result.files, understanding::prompts::SPECS.len() + 1);
@@ -128,7 +136,7 @@ async fn generate_writes_draft_and_repeats_as_noop() {
     );
 
     // identical regeneration must be a NOOP (byte-identical mirror)
-    let again = understanding::generate(&db, &repo, &root, &client, &cfg, |_| {})
+    let again = understanding::generate(&db, &repo, &root, &client, &cfg, None, |_| {})
         .await
         .unwrap();
     assert_eq!(again.outcome, "noop");

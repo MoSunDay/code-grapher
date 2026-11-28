@@ -42,14 +42,50 @@
 - `PUT /api/features/{repo_id}/blob?path=P&mr=NAME` body `{content, author?, expected_tip?}` → `{repo_id,name,path,outcome:'draft'|'noop',commit,tip}`；把单个文件的编辑/新建提交到 `mr/<name>`（绝不写 main）；`path` 必须位于 `docs/<name>/`；内容相同为 noop；`expected_tip` 与分支 tip 不符 → 409；分支不存在 → 404；已合并分支同样可写：提交后分支离开 main，MR 重新变为 open
 - `GET /api/features/{repo_id}/changelog` → `{repo_id, changelog:[{file,markdown}]}`（新到旧）
 - `POST /api/features/{repo_id}/draft` body `{name, files:[{path,content}]}` → `{repo_id, outcome:'draft', commit} | {outcome:'noop'}`；把 `files` 镜像到 `mr/<name>` 分支并 commit（内容不变为 noop）；`path` 必须位于 `docs/<name>/` 之下；绝不 approve
-- `POST /api/features/{repo_id}/generate`（内置仓库理解流水线，无 body）→ `{repo_id, ok:true, started, running}`：**立即返回**、后台异步生成，进度只走 WS（`doc_progress` → `doc_done`/`doc_failed`）。流程 = 从代码图谱 DB + 本地 checkout 构建**有界**仓库摘要（digest）→ 逐份 LLM 生成 `overview.md`/`architecture.md`/`modules.md`/`symbols.md`/`call-graph.md`/`glossary.md` → 追加确定性 `index.json`（不走 LLM）→ 经 `cg-feature::ops::draft` 镜像到 `mr/<功能名>`；**绝不 approve**（稳定态仍只能经人工评审合并）。错误码：`repo_id` 非 64 位小写 hex → 400；未登记的 feature id → 404；`status != ready`（cloning/failed）→ 409。**单飞**：同一 feature 分区同时只跑一个任务，已在跑则不新建，返回 `{started:false, running:true}`。功能名/单文档超时/模型覆盖见 `CG_DOC_FEATURE_NAME`、`CG_DOC_TIMEOUT_SECS`、`CG_LLM_MODEL`；LLM 会话参数（客户端侧，默认 `agent`/`plan`）见 `CG_LLM_SESSION_KIND` / `CG_LLM_AGENT`；`CG_DOC_INTERVAL_SECS>0` 时服务端还会对内容指纹变化的 ready 仓库自动重跑（同样发 WS 事件）
-- `GET /api/features/{repo_id}/generate` → `{repo_id, status:{running, stage, doc, done, total, message, last_outcome, last_error, updated_at}}`：当前/最近一次任务快照；`stage` ∈ `queued|digest|generate|write`，`doc` 为正在生成的文件名（非 generate 阶段为空串），`total` 含 `index.json`，`updated_at` 为毫秒时间戳；从未生成过时为默认空值（`running:false`、`done=total=0`、`stage:""`）。`repo_id` 非法 → 400
+- `POST /api/features/{repo_id}/generate`（内置仓库理解，无 body）→ `{repo_id, ok:true, started, running}`：**立即返回**、后台异步生成，进度只走 WS（`doc_progress` → `doc_done`/`doc_failed`）。模式由 `CG_UNDERSTANDING_MODE` 决定（`agent` 默认 / `pipeline` 回退），详见 `docs/understanding.md`：
+  - `agent`（默认）：① `register` 在 opencoder 控制面幂等同步自定义 agent `cg-repo-understanding` + skill `repo-understanding` → ② `prepare` 签发仅本次任务有效的会话令牌，建暂存区 `<feature_root>/staging/<repo_id>/<session>/docs/<feature>/`，并为 ≤50 个模块预生成确定性 `modules/<模块目录>/chain.json` → ③ `generate` 六份必需文档各跑一个 LLM 会话（`overview.md`、`architecture.md`、`modules/index.md`（连同各模块目录的 `index.md`）、`symbols.md`、`call-graph.md`、`glossary.md`），agent 只能经 `POST /api/tools/{name}` 读事实、写暂存区（见下节「Repo understanding 工具网关」）；会话失败/超时/`BLOCKED`/未落盘的文档改用确定性摘要占位并记入 `doc_done.warnings` → ④ `write` 补齐缺失的目录 `index.md`、校验文档树（违规 → `doc_failed`）、经 `cg-feature::ops::draft` 镜像到 `mr/<功能名>`，最后删除暂存目录、吊销令牌
+  - `pipeline`（回退）：从代码图谱 DB + 本地 checkout 构建**有界**仓库摘要（digest）→ 逐份 LLM 一次性生成 `overview.md`/`architecture.md`/`modules.md`/`symbols.md`/`call-graph.md`/`glossary.md` → 追加确定性 `index.json`（不走 LLM）→ 镜像到 `mr/<功能名>`
+  - 两种模式都**绝不 approve**（稳定态仍只能经人工评审合并）。错误码：`repo_id` 非 64 位小写 hex → 400；未登记的 feature id → 404；`status != ready`（cloning/failed）→ 409。**单飞**：同一 feature 分区同时只跑一个任务，已在跑则不新建，返回 `{started:false, running:true}`。功能名/单文档超时/模型覆盖见 `CG_DOC_FEATURE_NAME`、`CG_DOC_TIMEOUT_SECS`、`CG_LLM_MODEL`；LLM 会话参数（客户端侧，默认 `agent`/`plan`）见 `CG_LLM_SESSION_KIND` / `CG_LLM_AGENT`（agent 模式的文档会话固定用自定义 agent，`CG_LLM_AGENT` 只影响 pipeline 模式与隐藏调用分析）；网关对外地址见 `CG_TOOLS_PUBLIC_URL`；`CG_DOC_INTERVAL_SECS>0` 时服务端还会对内容指纹变化的 ready 仓库自动重跑（同样发 WS 事件）
+- `GET /api/features/{repo_id}/generate` → `{repo_id, status:{running, stage, doc, done, total, message, last_outcome, last_error, updated_at}}`：当前/最近一次任务快照；`stage` ∈ `queued|register|prepare|digest|generate|write`（`register`/`prepare` 仅 agent 模式，`digest` 仅 pipeline 模式），`doc` 为正在生成的文件名（非 generate 阶段为空串），`done/total`：agent 模式 `total=9`（register、prepare 各计 1，六份文档，write），pipeline 模式 `total=7`（六份文档 + `index.json`），`updated_at` 为毫秒时间戳；从未生成过时为默认空值（`running:false`、`done=total=0`、`stage:""`）。`repo_id` 非法 → 400
 - `GET /api/features/{repo_id}/{feature_name}/diff` → `{repo_id,name,diff}`（`git diff main...mr/<name>` 的 unified diff；已合并为空串）
 - `GET /api/features/{repo_id}/{feature_name}/commits` → `{repo_id,name,commits:[{hash,author,timestamp,subject}]}`（旧→新；open = `main..branch`，merged = 该 merge 带入的分支侧提交）
 - `POST /api/features/{repo_id}/{feature_name}/approve` body `{reviewer, note?, expected_tip?}` → `{repo_id, ok:true, merge_commit, mr_commit, changelog}`；执行 `git merge --no-ff mr/<name>` 进 main（reviewer 为 merge 作者）+ 追加 `_changelog/YYYY-MM-DD-<name>-<hash6>.md`；`expected_tip` 与分支 tip 不符或已合并返回 409；冲突时 400（提示先刷新 draft）
 
 写路径（draft/approve）由 cg-feature 内部 `flock(<repo_id>/.lock)` 串行化；约定**每个分区仅一个写者**（即 cg-server 单实例）。读路径只走 git refs（`ls-tree`/`show`），无需锁、永不读到半写状态。
 - 非持久化输入错误 → 400，`error` 为完整错误链 `外层: 原因`（如 `run git init: No such file or directory (os error 2)` 表示运行环境缺 `git`，见 docs/feature-versions.md）
+
+## Repo understanding 工具网关（`/api/tools`）
+仓库理解 **agent 模式**的数据通道：LLM agent（运行在 opencoder 节点上、没有仓库文件权限）只能通过这组端点读代码图谱、把文档写进本次任务的暂存区。机器可读清单：`docs/schemas/tools.json`（`tools::manifest()` 的超集，含每个工具的参数 JSON Schema 与错误对象）；流程与运维见 `docs/understanding.md`。
+
+- 鉴权：`Authorization: Bearer <session token>`。令牌由 cg-server 在每次生成任务开始时随机签发（64 位 hex，仅存内存），绑定 `{repo_id(feature_repo_id), feature, session}` 三元组，任务结束（成功或失败）即吊销 ⇒ 任务跑完后、服务重启后、或打到另一台 cg-server 实例上都会 401。`GET /api/tools/manifest` **公开**（无鉴权）：`tools::manifest()` + `ok:true` + `endpoint:{method:"POST", path:"/api/tools/{name}", auth:"Authorization: Bearer <session token>"}`。网关地址写进每个任务提示词的 `TOOLS:` 行：`CG_TOOLS_PUBLIC_URL`（默认 `http://127.0.0.1:<port>`；`cg-cli understand` 本地模式为 `127.0.0.1:<临时端口>`）
+- 调用：`POST /api/tools/{name}`，body 为 JSON 对象（参数）；空 body / `null` = 无参数；非对象（数组、字符串、非法 JSON）→ 400 `bad_request`。未知 `{name}` → 400 `bad_request`。字符串参数（`module`/`file`/`kind`/`q`/`symbol`/`path`/`content`…）传了非字符串 → 400 `bad_request`，必填字符串缺失/空白 → 400；数值参数 `limit`/`max_bytes` 不是无符号整数 → 忽略并取默认值（再夹到各工具上限）；未知参数键被忽略
+- 成功 → 200 + 工具各自的结果对象；失败 → 对应 HTTP 状态 + `{error, code, hint}`（`hint` 是给 agent 的下一步建议；`invalid_tree` 的 `error` 把全部违规拼成 `path: message; …`）
+
+| code | HTTP | 含义 / 处置 |
+|---|---|---|
+| `bad_request` | 400 | 缺少/非法参数、body 不是对象、工具名未知；按 `hint` 改参数 |
+| `unauthorized` | 401 | 缺 Bearer 头，或令牌未知/已吊销（任务已结束、服务重启、打错实例） |
+| `forbidden` | 403 | 路径逃出 `docs/<feature>/`、绝对路径、`.`/`..`/空组件、`dir` 不安全 |
+| `not_found` | 404 | 模块没有已索引文件；令牌对应的仓库身份已不存在（提示重跑任务） |
+| `too_large` | 413 | 单个产物 > 256 KiB，或 `.md` > 400 行 |
+| `invalid_tree` | 422 | `finalize_artifacts` 校验失败，错误码见 `docs/understanding.md` |
+| `internal` | 500 | DB/文件系统错误、`read_file` 文件未索引或不可读、`list_symbols` 的 `kind` 非法 |
+
+| 工具 | 参数 | 上限 / 说明 | 返回 |
+|---|---|---|---|
+| `repo_overview` | — | 边数按 5000 封顶（`edge_cap`） | `{repo, file_count, loc_total, symbol_total, edge_total, edge_cap, languages:[[lang,count]] (≤8), top_files:[{path,loc,symbols}] (≤10), limits:{modules:50,symbols:100,edges:50}}` |
+| `list_modules` | `limit?` | 模块 ≤50（`limit` 夹到 1..50，默认 50） | `{total, returned, truncated, modules:[{name, files, loc, symbols, suggested_path}]}`，按 `loc` 降序；`suggested_path` 为 `modules/<name>.md`，模块 >10 时为 `modules/gNN/<name>.md` |
+| `list_symbols` | `module?`, `file?`, `kind?`, `q?`, `limit?` | 符号 ≤100（`limit` 夹到 1..100，默认 100；建议 20–40）；`module` 精确匹配 `list_modules` 的 name，`file` 精确匹配仓库相对路径，`kind` 为 SymbolKind（空串 = 不限） | `{total, returned, truncated, symbols:[{kind, name, qual_path, file, line, is_pub}]}`，按 `qual_path` 排序 |
+| `call_chains` | `module?` 或 `symbol?`, `limit?` | 边 ≤50（`limit` 夹到 1..50）；`symbol` 匹配 `qual_path` 或 `name`，优先于 `module`；取自仓库级 ≤5000 条边列表 | `{total, returned, truncated, edges:[{from, from_file, to, kind, source}]}`；未解析的被调用方 `to` 为原始 callee 名（当前实现 `total==returned`、`truncated` 恒为 false） |
+| `read_file` | `path`, `max_bytes?` | 只读**已索引**文件的开头；默认 4 KiB，`max_bytes` 夹到 256..32768（32 KiB）；文件须在 checkout 内 | `{path, lang, loc, bytes, truncated, content}` |
+| `ensure_module_chain` | `module`, `path?` | 确定性生成 `<path>/chain.json`（`path` 默认 `modules/<module>`，schema 见 `docs/schemas/chain.json`）：`entry_points` ≤10、`flows` ≤50、`external` ≤20、`layers` ≤8；同一模块字节稳定，重复调用为 NOOP | `{ok, path, stats, truncated}`；模块无已索引文件 → 404 |
+| `ensure_index_md` | `dir?`, `entries?` | 仅当 `<dir>/index.md` 缺失时创建（`dir` 相对 `docs/<feature>/`，空 = 根目录；`entries` 见 `docs/schemas/index.json`，省略则按目录清单自动生成） | `{ok, created, path, objects?}` |
+| `write_artifact` | `path`, `content` | 写一个 Markdown/JSON 文件到暂存区；`.md` ≤400 行、内容 ≤256 KiB；`path` 相对 `docs/<feature>/`（可带该前缀） | `{ok, path, lines}` |
+| `split_markdown` | `path`, `content` | 按 400 行拆分（优先在 H2 → H3 → 空行处切），分片命名 `<name>-2.md`…；全部写入暂存区 | `{ok, split, parts:[path…], max_lines:400}` |
+| `finalize_artifacts` | — | 校验整棵暂存树（6 个必需文档、每目录 `index.md` ≤10 对象、行数、chain.json、路径安全），通过后镜像到 `mr/<feature>` 草稿分支；**绝不 approve** | `{ok, outcome:"draft"|"noop", commit, files, feature}`；无任何文件 → 400；违规 → 422 `invalid_tree` |
+
+- 暂存区：`<feature_root>/staging/<repo_id>/<session>/docs/<feature>/…`（`session` 为 `<毫秒 hex>-<16 hex>`，每次任务唯一）；任务开始时清空该 session 目录，正常结束后整目录删除；`staging/` 不是 64 位 hex 的 repo_id，feature API 永远不会读到它
+- 写入只影响 `docs/<feature>/`，并且只有在 `finalize_artifacts` 成功后才会出现在 `mr/<feature>` 草稿分支； Rust 编排层在所有文档会话结束后还会再补齐缺失的 `index.md` 并 finalize 一次（agent 未 finalize 或补写了占位文档时由此落盘）
 
 ## Files
 - `GET /api/repos/{id}/files` → `{files:[{id,path,lang,loc,mtime,parsed_at,symbol_count}]}`
@@ -71,7 +107,7 @@
 - `recent_runs` 为最近 10 次索引（新到旧）：`symbols`/`edges` 是该次**解析阶段计数**（各文件解析结果累加、落库去重前），`files_changed` 为本次变更文件数；Recent Runs 表格展示此口径，不要与 `totals` 卡混淆
 
 ## Config（Settings 页）
-- `GET /api/config` → `{db:{mode:"local"|"remote"}, opencode:{url_set:bool, concurrency:N, paused:bool}, docs:{feature_name, timeout_secs, interval_secs, model}, version}`（绝不回显密钥）；`docs` 来自 `CG_DOC_FEATURE_NAME`/`CG_DOC_TIMEOUT_SECS`/`CG_DOC_INTERVAL_SECS`/`CG_LLM_MODEL`（只读快照，无对应 PUT 字段，`model` 未设置时为 null）
+- `GET /api/config` → `{db:{mode:"local"|"remote"}, opencode:{url_set:bool, concurrency:N, paused:bool}, analyzer:{enabled}, docs:{feature_name, timeout_secs, interval_secs, model, mode, agent}, version}`（绝不回显密钥）；`docs` 来自 `CG_DOC_FEATURE_NAME`/`CG_DOC_TIMEOUT_SECS`/`CG_DOC_INTERVAL_SECS`/`CG_LLM_MODEL`（只读快照，无对应 PUT 字段，`model` 未设置时为 null），`docs.mode` ∈ `agent|pipeline`（`CG_UNDERSTANDING_MODE`，默认 `agent`），`docs.agent` 为该模式实际使用的主 agent（agent 模式 = 自定义 agent `cg-repo-understanding`；pipeline 模式 = `CG_LLM_AGENT`，默认 `plan`）。`analyzer` 与 `docs`（尤其是 `mode`/`agent`）是后加的字段：旧服务端不带，前端 `ServerConfig` 按可选字段处理
 - `PUT /api/config` body `{analyze_concurrency:0..16}` → `{ok:true,analyze_concurrency,paused}`（运行时调整，0=暂停消费 pending 任务；running 任务自然跑完）
 
 ## WebSocket
@@ -81,9 +117,9 @@
   - `{type:"index_progress", repo_id, run_id, done, total, phase, current_file}`：`run_id` 为本次 index run 的真实 id（`index_runs.id`）；服务端新版本始终非 null，仅旧版服务端可能为 null（前端保留兼容）。`total` 是本次**待解析的变更文件数**（不是全仓库扫描数）；解析开始前先发一帧 `done=0,total=0`（前端显示“准备中”），末帧满足 `done==total`；`current_file` 为正在解析的文件（完成时为空串）。前端只接受与当前 active run 一致的进度帧（并记住最近结束的 run，丢弃其迟到帧），其他 run 的进度直接忽略；`run_id` 为 null 的旧版帧仍然接受
   - `{type:"index_done", repo_id, run_id, stats:{files_changed,symbols,edges,symbols_total,edges_total,duration_ms}}`：`symbols`/`edges` 是本次**解析阶段计数**（落库去重前）；`symbols_total`/`edges_total` 是完成时图谱内**去重后的当前总数**（旧服务端缺省时前端回退为 symbols/edges；前端文案区分“本次解析”与“图内共”）；watch 触发的 run 同样携带这些字段
   - `{type:"index_failed", repo_id, run_id, error}`：索引任务失败，`error` 为格式化错误链；`run_id` 为失败的那次 run，若失败发生在创建 run 之前（如 watcher 初始化失败）则为 null；本次不会再发 `index_done`，前端应停止进度并提示可重试（再次 `POST /api/repos/{id}/index`）；失败前已写入的解析结果不回滚
-  - `{type:"doc_progress", repo_id, feature_repo_id, stage, doc, done, total, message}`：仓库理解进度；`repo_id` 是数据库自增 ID，`feature_repo_id` 是 `sha256(canonical git_url)`（即 `/api/features/*` 的寻址 ID）；`stage` ∈ `queued|digest|generate|write`，`done/total` 为文档进度（`total` 含 `index.json`）
-  - `{type:"doc_done", repo_id, feature_repo_id, feature, outcome, files, commit, model, duration_ms}`：一次生成结束；`outcome` ∈ `draft|noop`（noop = 内容未变、`commit` 为 null）；`files` 为写入文件数（含 `index.json`）；`model` 未覆盖时为 null。手动触发与 `CG_DOC_INTERVAL_SECS` 定时触发都会发
-  - `{type:"doc_failed", repo_id, feature_repo_id, error}`：生成失败（摘要构建/LLM/写 draft 任一环节），`error` 为格式化错误链；本次不会再发 `doc_done`，可用 `POST /api/features/{repo_id}/generate` 重试
+  - `{type:"doc_progress", repo_id, feature_repo_id, stage, doc, done, total, message}`：仓库理解进度；`repo_id` 是数据库自增 ID，`feature_repo_id` 是 `sha256(canonical git_url)`（即 `/api/features/*` 的寻址 ID）；`stage` ∈ `queued|register|prepare|digest|generate|write`（agent 模式：`register` → `prepare` → 每份文档一帧 `generate` → `write`；pipeline 模式：`digest` → `generate`… → `write`；旧服务端不会发 `register`/`prepare`），`done/total` 为进度（agent 模式 `total=9`，pipeline 模式 `total=7` 含 `index.json`），`message` 为可直接展示的中文说明
+  - `{type:"doc_done", repo_id, feature_repo_id, feature, outcome, files, commit, model, duration_ms}`：一次生成结束；`outcome` ∈ `draft|noop`（noop = 内容未变、`commit` 为 null）；`files` 为写入文件数（含 `index.json`）；`model` 未覆盖时为 null；`mode` ∈ `agent|pipeline`；`agent` 为 agent 模式的自定义 agent 名（pipeline 模式为 null）；`warnings` 为非致命问题列表（如 `overview.md: agent fallback (blocked: 缺 token)` 表示该文档已被确定性占位摘要替换），无则为 `[]`。`files` 在 agent 模式为镜像的全部暂存文件数（含各目录 `index.md` 与 `chain.json`），pipeline 模式含 `index.json`。手动触发与 `CG_DOC_INTERVAL_SECS` 定时触发都会发
+  - `{type:"doc_failed", repo_id, feature_repo_id, error}`：生成失败（agent 模式：agent/skill 注册失败、全部会话出错、文档树校验 `invalid_tree`、写 draft 失败；pipeline 模式：摘要构建/LLM/写 draft 任一环节），`error` 为格式化错误链；本次不会再发 `doc_done`，可用 `POST /api/features/{repo_id}/generate` 重试
   - `{type:"config_updated", analyze_concurrency, paused}`：`PUT /api/config` 成功后广播；`paused` 等价于 `analyze_concurrency==0`（暂停消费 pending 任务，running 任务自然跑完）
   - `{type:"analyze_enqueued", repo_id, count}`
   - `{type:"lagged", n}`：WS broadcast 通道积压，`n` 为被丢弃的消息条数（慢消费者）；前端据此提示日志可能不完整

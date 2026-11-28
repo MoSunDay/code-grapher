@@ -74,15 +74,20 @@ pub fn spawn(
         let job_repo = repo.clone();
         let job_feature = feature_repo_id.clone();
         let progress = move |p: DocProgress| emit_progress(&job_state, &job_repo, &job_feature, &p);
+        let endpoint = crate::tools::endpoint(&state, &feature_repo_id, &cfg.feature_name);
         let result = understanding::generate(
             &state.db,
             &repo,
             &state.cfg.feature_root,
             &client,
             &cfg,
+            Some(&endpoint),
             progress,
         )
         .await;
+        // Pipeline mode never calls the gateway; revoking anyway keeps the
+        // store empty between runs.
+        crate::tools::revoke(&state, &endpoint);
         let status = match result {
             Ok(res) => {
                 if let Ok(fp) = cg_db::files::fingerprint(&state.db, repo.id).await {
@@ -102,6 +107,9 @@ pub fn spawn(
                     "commit": res.commit,
                     "model": res.model,
                     "duration_ms": res.duration_ms,
+                    "mode": res.mode,
+                    "agent": res.agent,
+                    "warnings": res.warnings,
                 }));
                 "ok"
             }

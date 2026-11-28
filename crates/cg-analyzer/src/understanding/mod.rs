@@ -1,21 +1,63 @@
 //! Repository understanding: generate a document set with the local LLM and
 //! mirror it into the git-backed feature MR draft (`docs/<feature>/`).
+//!
+//! Two modes: `Agent` (custom opencoder agent + skill + HTTP tools, see
+//! `run.rs`) and `Pipeline` (Rust-built prompts, one-shot `plan` sessions).
 
+pub mod agent;
+pub mod b64;
+pub mod chain;
 pub mod digest;
+pub mod layout;
+pub mod pipeline;
 pub mod prompts;
 pub mod render;
+pub mod run;
+pub mod tasks;
+pub mod tools;
+pub mod validate;
 
 use crate::opencode::OpencodeClient;
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Result};
 use cg_core::Repo;
-use cg_db::repos::feature_repo_id_of;
 use libsql::Connection;
 use serde::Serialize;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Default MR name for generated understanding documents.
 pub const DEFAULT_FEATURE_NAME: &str = "仓库理解";
+
+/// How the documents are produced (`CG_UNDERSTANDING_MODE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Custom agent + skill, tools over HTTP, one session per document.
+    Agent,
+    /// Digest-driven prompts answered by the read-only `plan` agent.
+    Pipeline,
+}
+
+impl Mode {
+    pub fn parse(value: &str) -> Option<Mode> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "agent" => Some(Mode::Agent),
+            "pipeline" => Some(Mode::Pipeline),
+            _ => None,
+        }
+    }
+
+    /// `CG_UNDERSTANDING_MODE`; unset or invalid → `Agent` (invalid warns).
+    pub fn from_env() -> Mode {
+        match std::env::var("CG_UNDERSTANDING_MODE") {
+            Ok(raw) => Mode::parse(&raw).unwrap_or_else(|| {
+                tracing::warn!(value = %raw, "invalid CG_UNDERSTANDING_MODE; using agent");
+                Mode::Agent
+            }),
+            Err(_) => Mode::Agent,
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct DocConfig {
@@ -23,6 +65,7 @@ pub struct DocConfig {
     pub feature_name: String,
     /// Per-document LLM timeout.
     pub timeout: Duration,
+    pub mode: Mode,
 }
 
 impl Default for DocConfig {
@@ -30,12 +73,14 @@ impl Default for DocConfig {
         DocConfig {
             feature_name: DEFAULT_FEATURE_NAME.to_string(),
             timeout: Duration::from_secs(900),
+            mode: Mode::Agent,
         }
     }
 }
 
 impl DocConfig {
-    /// `CG_DOC_FEATURE_NAME`, `CG_DOC_TIMEOUT_SECS` (60..=3600).
+    /// `CG_DOC_FEATURE_NAME`, `CG_DOC_TIMEOUT_SECS` (60..=3600),
+    /// `CG_UNDERSTANDING_MODE` (`agent` | `pipeline`).
     pub fn from_env() -> Self {
         let mut cfg = DocConfig::default();
         if let Ok(name) = std::env::var("CG_DOC_FEATURE_NAME") {
@@ -49,13 +94,27 @@ impl DocConfig {
                 cfg.timeout = Duration::from_secs(n.clamp(60, 3600));
             }
         }
+        cfg.mode = Mode::from_env();
         cfg
     }
 }
 
+/// Where the agent reaches the tool gateway (cg-server `POST /api/tools/<name>`).
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolEndpoint {
+    /// e.g. `http://127.0.0.1:7800`, no trailing slash.
+    pub base_url: String,
+    /// Session id bound into the token; the gateway derives the staging
+    /// directory from it, so the orchestrator must use the same value.
+    pub session: String,
+    /// Bearer token scoped to one repo / feature / session.
+    pub token: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct DocProgress {
-    /// `digest` | `generate` | `write`
+    /// Agent: `register` | `prepare` | `generate` | `write`;
+    /// pipeline: `digest` | `generate` | `write`.
     pub stage: &'static str,
     pub doc: String,
     pub done: usize,
@@ -73,114 +132,53 @@ pub struct DocResult {
     pub model: Option<String>,
     pub duration_ms: i64,
     pub generated: Vec<String>,
+    #[serde(default)]
+    pub mode: Mode,
+    /// Custom agent name in agent mode.
+    #[serde(default)]
+    pub agent: Option<String>,
+    /// Non-fatal problems (e.g. a document that fell back to the digest).
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
-/// Generate all documents and mirror them onto `mr/<feature_name>`.
-///
-/// Never approves: the draft still enters `main` only through human review.
+/// Dispatch by `cfg.mode`. Agent mode needs the tool gateway endpoint, which
+/// only cg-server can provide (it owns the token store).
 pub async fn generate<F>(
     conn: &Connection,
     repo: &Repo,
     feature_root: &Path,
     client: &OpencodeClient,
     cfg: &DocConfig,
+    endpoint: Option<&ToolEndpoint>,
     progress: F,
 ) -> Result<DocResult>
 where
     F: Fn(DocProgress),
 {
-    let started = Instant::now();
-    let specs = prompts::SPECS;
-    let total = specs.len() + 1; // + deterministic index.json
-    progress(DocProgress {
-        stage: "digest",
-        doc: String::new(),
-        done: 0,
-        total,
-        message: "读取代码图谱与仓库资料…".into(),
-    });
-
-    let data = digest::build(conn, repo)
-        .await
-        .context("build repository digest")?;
-    let prefix = format!("docs/{}/", cfg.feature_name);
-    let mut files = vec![cg_feature::ops::DraftFile {
-        path: format!("{prefix}{}", prompts::INDEX_FILE),
-        content: render::render_index(&data)?,
-    }];
-
-    for (i, spec) in specs.iter().enumerate() {
-        progress(DocProgress {
-            stage: "generate",
-            doc: spec.path.to_string(),
-            done: i + 1,
-            total,
-            message: format!("生成 {} …", spec.path),
-        });
-        let digest_text = render::render(
-            &data,
-            prompts::sections_for(spec),
-            prompts::DIGEST_TOKEN_BUDGET,
-        );
-        let prompt = prompts::build(spec, &digest_text, &repo.name);
-        let reply = client
-            .complete(&format!("doc:{}", spec.path), &prompt, cfg.timeout)
-            .await
-            .with_context(|| format!("generate {}", spec.path))?;
-        let content = sanitize_with_fallback(&reply, spec, &data);
-        files.push(cg_feature::ops::DraftFile {
-            path: format!("{prefix}{}", spec.path),
-            content,
-        });
+    match (cfg.mode, endpoint) {
+        (Mode::Pipeline, _) => {
+            pipeline::generate(conn, repo, feature_root, client, cfg, progress).await
+        }
+        (Mode::Agent, Some(endpoint)) => {
+            run::generate(conn, repo, feature_root, client, cfg, endpoint, progress).await
+        }
+        (Mode::Agent, None) => Err(anyhow!(
+            "agent mode needs the tool gateway (run through cg-server, or set CG_UNDERSTANDING_MODE=pipeline)"
+        )),
     }
-
-    progress(DocProgress {
-        stage: "write",
-        doc: String::new(),
-        done: total,
-        total,
-        message: format!("写入 mr/{} 草稿分支…", cfg.feature_name),
-    });
-    let file_count = files.len();
-    let repo_id = feature_repo_id_of(repo)
-        .context("repo has no usable git_url identity; set it before generating docs")?;
-    let root = feature_root.to_path_buf();
-    let name = cfg.feature_name.clone();
-    let expected = name.clone();
-    let outcome = tokio::task::spawn_blocking(move || {
-        cg_feature::ops::draft(&root, &repo_id, &name, &files, Some(&expected))
-    })
-    .await
-    .context("join draft task")??;
-
-    let (outcome, commit) = match outcome {
-        cg_feature::ops::DraftOutcome::Updated { commit } => ("draft", Some(commit)),
-        cg_feature::ops::DraftOutcome::Noop => ("noop", None),
-    };
-    Ok(DocResult {
-        feature: cfg.feature_name.clone(),
-        outcome: outcome.to_string(),
-        commit,
-        files: file_count,
-        model: client.model().map(str::to_string),
-        duration_ms: started.elapsed().as_millis() as i64,
-        generated: specs.iter().map(|s| s.path.to_string()).collect(),
-    })
 }
 
-fn sanitize_with_fallback(
-    reply: &str,
-    spec: &prompts::DocSpec,
-    data: &digest::RepoDigest,
-) -> String {
-    match prompts::sanitize(reply) {
-        Some(text) => text,
-        None => {
-            tracing::warn!(
-                doc = spec.path,
-                "empty or unusable LLM reply; using fallback"
-            );
-            prompts::fallback(spec, data)
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_parses_case_insensitively_and_defaults_to_agent() {
+        assert_eq!(Mode::parse("agent"), Some(Mode::Agent));
+        assert_eq!(Mode::parse(" Pipeline "), Some(Mode::Pipeline));
+        assert_eq!(Mode::parse("bogus"), None);
+        let json = serde_json::to_string(&Mode::Agent).unwrap();
+        assert_eq!(json, "\"agent\"");
     }
 }

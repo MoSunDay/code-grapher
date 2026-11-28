@@ -1,0 +1,97 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/chain/1",
+  "title": "ModuleChain",
+  "description": "One module's deterministic call-chain document (`<chain dir>/chain.json`). Produced only by `ensure_module_chain` (`chain::build` in crates/cg-analyzer/src/understanding/chain.rs), never by the LLM: the same indexed module always yields the same bytes (`serde_json::to_string_pretty`, struct field order). `validate::validate_chain` checks `schema` and the presence of `module`, `stats`, `layers`, `entry_points`, `flows`.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "module", "stats", "layers", "entry_points", "flows", "external", "truncated"],
+  "properties": {
+    "schema": { "const": "code-grapher/understanding/chain/1" },
+    "module": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Module name as derived by `layout::module_of` from indexed file paths: `crates/<b>`, `web/<b>` (src|public), the first path segment, or `root`."
+    },
+    "stats": { "$ref": "#/$defs/stats" },
+    "layers": {
+      "type": "array",
+      "maxItems": 8,
+      "description": "Sub-directories directly below the module root (first path segment after the module prefix), alphabetically by name, at most MAX_LAYERS = 8.",
+      "items": { "$ref": "#/$defs/layer" }
+    },
+    "entry_points": {
+      "type": "array",
+      "maxItems": 10,
+      "description": "Public functions/methods (or those named main/new/default/run) of the module, sorted by file, line, qual_path, at most MAX_ENTRIES = 10.",
+      "items": { "$ref": "#/$defs/node" }
+    },
+    "flows": {
+      "type": "array",
+      "maxItems": 50,
+      "description": "Call edges whose caller is a module symbol, aggregated per (from, to, kind) with a `count`; sorted by count desc, then from, then to; at most MAX_FLOWS = 50.",
+      "items": { "$ref": "#/$defs/flow" }
+    },
+    "external": {
+      "type": "array",
+      "maxItems": 20,
+      "uniqueItems": true,
+      "description": "Distinct `callee_name`s of edges whose callee is outside the module (or unresolved), sorted (BTreeSet), at most MAX_EXTERNAL = 20.",
+      "items": { "type": "string" }
+    },
+    "truncated": {
+      "type": "boolean",
+      "description": "True when any bound was hit: more symbols than entry points kept (i.e. the module has any non-entry symbol), more edges than flows kept, more than 20 external callees, or more than 8 layers. In practice it is true for almost every non-trivial module."
+    }
+  },
+  "$defs": {
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["files", "loc", "symbols", "edges", "entry_points", "external_calls"],
+      "description": "Pre-aggregation counts of the module facts (`entry_points` is already capped at 10, `external_calls` is the uncapped number of distinct external callees).",
+      "properties": {
+        "files": { "type": "integer", "minimum": 0, "description": "Indexed files of the module." },
+        "loc": { "type": "integer", "minimum": 0, "description": "Sum of the files' `loc`." },
+        "symbols": { "type": "integer", "minimum": 0, "description": "All symbols of the module (not only entry points)." },
+        "edges": { "type": "integer", "minimum": 0, "description": "Raw call edges whose caller is a module symbol (before flow aggregation)." },
+        "entry_points": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Length of `entry_points` (capped)." },
+        "external_calls": { "type": "integer", "minimum": 0, "description": "Distinct external callees before the cap of 20." }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "files", "loc", "symbols"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "description": "Sub-directory name (files directly in the module root use their own file name as the segment)." },
+        "files": { "type": "integer", "minimum": 0 },
+        "loc": { "type": "integer", "minimum": 0 },
+        "symbols": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "node": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "qual_path", "file", "line", "kind"],
+      "properties": {
+        "name": { "type": "string" },
+        "qual_path": { "type": "string", "description": "Qualified path as indexed (`crate::module::item`)." },
+        "file": { "type": "string", "description": "Repository-relative path; empty string when the symbol has no file path." },
+        "line": { "type": "integer", "minimum": 0, "description": "Start line (`start_line`)." },
+        "kind": { "enum": ["function", "method"], "description": "Only functions and methods qualify as entry points." }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "count"],
+      "properties": {
+        "from": { "type": "string", "description": "Caller `qual_path`." },
+        "to": { "type": "string", "description": "Callee `qual_path` when the callee is a symbol of the same module; otherwise `(external) <callee_name>` (other modules of the repository and unresolved edges alike)." },
+        "kind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
+        "count": { "type": "integer", "minimum": 1, "description": "How many raw edges were aggregated into this flow." }
+      }
+    }
+  }
+}
