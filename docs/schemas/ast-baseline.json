@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/ast-baseline/1",
+  "title": "AstBaseline",
+  "description": "The AST baseline of one repository: the deterministic snapshot of the indexed graph every module review of an understanding run is compared against (`AstBaseline` in crates/cg-analyzer/src/understanding/baseline.rs, `baseline::SCHEMA`). Built by the `ast` stage of an agent-mode run from what the agents see — the `list_modules` ranking (top 50 by LOC) with `chain::build` per module, plus the dynamic call edges already in the graph — and stored twice: as the serialized document in `repo_ast_baselines.baseline_json` (one row per repo, `GET /api/features/{repo_id}/ast-baseline` returns it as the string `baseline.baseline_json`) and, as facts, the dynamic edges in `repo_dynamic_facts` with source `ast` (replaced wholesale, `GET .../dynamic-facts?source=ast`). Reviewers read it through the `read_ast_baseline` tool. Same index → same bytes (`serde_json::to_string_pretty`, struct field order). Pipeline mode never builds a baseline.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "repo_id", "repo", "fingerprint", "stats", "limits", "modules", "truncated"],
+  "properties": {
+    "schema": { "const": "code-grapher/understanding/ast-baseline/1" },
+    "repo_id": { "type": "integer", "minimum": 1, "description": "Database id of the repository (`repositories.id`), not the sha256 feature repo_id used by `/api/features/*`." },
+    "repo": { "type": "string", "minLength": 1, "description": "Repository name as registered." },
+    "fingerprint": {
+      "type": "string",
+      "pattern": "^[0-9]+:[0-9]+:-?[0-9]+:[0-9]+:[0-9]+$",
+      "description": "Change fingerprint of the indexed graph: `<files>:<symbols>:<max mtime>:<edges>:<max edge id>`. The first three segments are `cg_db::files::fingerprint`; the edge count and newest edge id are appended so LLM / review edges invalidate a baseline even when no file changed."
+    },
+    "stats": { "$ref": "#/$defs/stats" },
+    "limits": { "$ref": "#/$defs/limits" },
+    "modules": {
+      "type": "array",
+      "maxItems": 50,
+      "description": "The kept modules in `list_modules` ranking order (LOC desc, name asc), at most `limits.modules`.",
+      "items": { "$ref": "#/$defs/module" }
+    },
+    "truncated": { "type": "boolean", "description": "True when the repository has more modules than `limits.modules` (the ranking was cut)." }
+  },
+  "$defs": {
+    "stats": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modules_total", "modules", "files", "loc", "symbols", "edges", "dynamic_edges"],
+      "description": "Whole-repository counts of the snapshot (`BaselineStats`). The columns `module_count` / `symbol_count` / `edge_count` of `repo_ast_baselines` copy `modules` / `symbols` / `edges`.",
+      "properties": {
+        "modules_total": { "type": "integer", "minimum": 0, "description": "Modules found in the index before the cap." },
+        "modules": { "type": "integer", "minimum": 0, "maximum": 50, "description": "Modules kept (`modules.length`)." },
+        "files": { "type": "integer", "minimum": 0, "description": "Indexed files of the repository." },
+        "loc": { "type": "integer", "minimum": 0, "description": "Sum of the files' `loc`." },
+        "symbols": { "type": "integer", "minimum": 0, "description": "Symbols of the repository (bounded by `limits.fact_rows`, 5000)." },
+        "edges": { "type": "integer", "minimum": 0, "description": "Call edges of the repository (bounded by `limits.fact_rows`, 5000)." },
+        "dynamic_edges": { "type": "integer", "minimum": 0, "description": "Dynamic edges across the kept modules before the per-module cap (sum of `modules[].dynamic_edge_total`)." }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modules", "flows", "dynamic_edges", "fact_rows"],
+      "description": "Bounds applied while building (`BaselineLimits`), recorded so a reader can interpret the `truncated` flags. Values are compile-time constants.",
+      "properties": {
+        "modules": { "const": 50, "description": "`baseline::MAX_MODULES` (= `graph::MAX_MODULES`, the `list_modules` bound)." },
+        "flows": { "const": 50, "description": "`chain::MAX_FLOWS` per module." },
+        "dynamic_edges": { "const": 200, "description": "`baseline::MAX_DYNAMIC_EDGES` kept per module." },
+        "fact_rows": { "const": 5000, "description": "`graph::MAX_FACT_ROWS`: repository-wide bound on symbols and edges loaded from the index." }
+      }
+    },
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["module", "files", "loc", "symbols", "edges", "entry_points", "external_calls", "layers", "flows", "external", "truncated", "dynamic_edge_total", "dynamic_edges"],
+      "description": "One module of the baseline (`BaselineModule`): its chain document (`chain::build`, same `layers` / `flows` / `external` as the `chain.json` of docs/schemas/chain.json, flattened) plus its dynamic edges.",
+      "properties": {
+        "module": { "type": "string", "minLength": 1, "description": "Module name exactly as `list_modules` returns it." },
+        "files": { "type": "integer", "minimum": 0 },
+        "loc": { "type": "integer", "minimum": 0 },
+        "symbols": { "type": "integer", "minimum": 0 },
+        "edges": { "type": "integer", "minimum": 0, "description": "Raw call edges whose caller is a module symbol." },
+        "entry_points": { "type": "integer", "minimum": 0, "maximum": 10, "description": "Count only (the chain document's entry point list is not part of the baseline)." },
+        "external_calls": { "type": "integer", "minimum": 0, "description": "Distinct external callees before the cap of 20." },
+        "layers": {
+          "type": "array", "maxItems": 8,
+          "items": { "$ref": "#/$defs/layer" }
+        },
+        "flows": {
+          "type": "array", "maxItems": 50,
+          "description": "Aggregated call flows with their per-source split `sources` (`ast` | `llm` | `review`), see docs/schemas/chain.json.",
+          "items": { "$ref": "#/$defs/flow" }
+        },
+        "external": { "type": "array", "maxItems": 20, "uniqueItems": true, "items": { "type": "string" } },
+        "truncated": { "type": "boolean", "description": "`chain.truncated` or `dynamic_edge_total > dynamic_edges.length`." },
+        "dynamic_edge_total": { "type": "integer", "minimum": 0, "description": "Dynamic edges found in the module before the cap of 200." },
+        "dynamic_edges": {
+          "type": "array", "maxItems": 200,
+          "description": "Edges whose `kind` is not `direct_fn` or whose `source` is not `ast` (`chain::is_dynamic`), sorted by (from, to, kind, source, line), at most 200.",
+          "items": { "$ref": "#/$defs/dynamicEdge" }
+        }
+      }
+    },
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "files", "loc", "symbols"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "files": { "type": "integer", "minimum": 0 },
+        "loc": { "type": "integer", "minimum": 0 },
+        "symbols": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "flow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "count", "sources"],
+      "properties": {
+        "from": { "type": "string" },
+        "to": { "type": "string", "description": "Callee `qual_path`, or `(external) <callee_name>`." },
+        "kind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
+        "count": { "type": "integer", "minimum": 1 },
+        "sources": {
+          "type": "object", "minProperties": 1,
+          "propertyNames": { "enum": ["ast", "llm", "review"] },
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "dynamicEdge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "from_file", "to", "callee_name", "kind", "source", "line", "confidence"],
+      "description": "One dynamic edge as stored in `call_edges` (`BaselineEdge`). `from_file` and `line` are always present (JSON `null` when unknown): the struct has no `skip_serializing_if`.",
+      "properties": {
+        "from": { "type": "string", "description": "Caller `qual_path`." },
+        "from_file": { "type": ["string", "null"], "description": "Caller file, repository-relative." },
+        "to": { "type": "string", "description": "Callee `qual_path`, or `(external) <callee_name>` when unresolved." },
+        "callee_name": { "type": "string" },
+        "kind": { "enum": ["dynamic_method", "callback", "fn_ptr", "macro", "direct_fn"], "description": "Any `EdgeKind`; `direct_fn` only appears with a non-`ast` source (LLM / review completion edges)." },
+        "source": { "enum": ["ast", "llm", "review"] },
+        "line": { "type": ["integer", "null"], "minimum": 1, "description": "1-based call-site line, when known." },
+        "confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "code-grapher/understanding/ast-baseline/1",
+      "repo_id": 7,
+      "repo": "demo",
+      "fingerprint": "12:340:1764300000:510:510",
+      "stats": { "modules_total": 3, "modules": 3, "files": 12, "loc": 4200, "symbols": 340, "edges": 510, "dynamic_edges": 2 },
+      "limits": { "modules": 50, "flows": 50, "dynamic_edges": 200, "fact_rows": 5000 },
+      "modules": [
+        {
+          "module": "crates/cg-core",
+          "files": 4, "loc": 1500, "symbols": 120, "edges": 200, "entry_points": 10, "external_calls": 6,
+          "layers": [ { "name": "src", "files": 4, "loc": 1500, "symbols": 120 } ],
+          "flows": [ { "from": "cg_core::parser::walk", "to": "cg_core::model::Symbol::new", "kind": "direct_fn", "count": 3, "sources": { "ast": 3 } } ],
+          "external": ["tree_sitter::Parser::new"],
+          "truncated": false,
+          "dynamic_edge_total": 2,
+          "dynamic_edges": [
+            { "from": "cg_core::parser::walk", "from_file": "crates/cg-core/src/parser.rs", "to": "(external) visit_fn", "callee_name": "visit_fn", "kind": "fn_ptr", "source": "llm", "line": 43, "confidence": 0.8 }
+          ]
+        }
+      ],
+      "truncated": false
+    }
+  ]
+}

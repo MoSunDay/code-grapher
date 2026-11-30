@@ -36,9 +36,11 @@ git document repo** living on the feature root (typically an NFS mount).
     mr/AST解析与领域模型                # draft branch = one MR per feature
     mr/请求链路推断
     docs/                              # arbitrary text document tree
-      仓库理解/overview.md              # built-in pipeline output (default feature)
+      仓库理解/overview.md              # built-in understanding output (default feature)
       仓库理解/architecture.md
-      仓库理解/index.json              # deterministic companion, no LLM
+      仓库理解/index.json              # pipeline mode: deterministic companion, no LLM
+      仓库理解/review.json             # agent mode: review summary (complete stage)
+      仓库理解/review/crates-cg--core.json  # agent mode: one report per reviewed module (slug: `/`→`-`, literal `-` doubled)
       AST解析与领域模型/overview.md
       请求链路推断/index.json
     _changelog/
@@ -51,6 +53,13 @@ git document repo** living on the feature root (typically an NFS mount).
   MR's files).
 - Files are UTF-8 text (`.md`, `.json`, …); the API tags each with a render
   hint (markdown / json / text) and caps blob reads at 512 KB.
+- Agent-mode runs also commit the machine-readable review outputs into the
+  draft: `review.json` (schema `docs/schemas/review-summary.json`) and
+  `review/<slug>.json` per reviewed module (`docs/schemas/review-report.json`).
+  They are ordinary files of the MR — approving merges them like any other
+  document — and, because every refresh re-mirrors the whole namespace, the
+  `review/` directory of a previous run disappears when the next run reviews
+  nothing (`CG_REVIEW_MODULE_CAP=0`) or runs in pipeline mode.
 
 ### MR name rules
 
@@ -132,18 +141,36 @@ There are two producers of `mr/<name>` drafts. Both end in `cg-feature draft`
 and **never approve**: stable state enters exclusively through human review
 (web 评审页 or `cg-feature approve`).
 
-### Built-in pipeline（primary producer）
+### Built-in understanding（primary producer）
 
-`crates/cg-analyzer/src/understanding/` builds a **bounded digest** from the
-code-graph DB plus the local checkout, asks the LLM for the document set
-(`overview.md`, `architecture.md`, `modules.md`, `symbols.md`, `call-graph.md`,
-`glossary.md`), adds a deterministic `index.json` (no LLM), and mirrors the
-whole set onto `mr/<feature-name>` via `cg-feature::ops::draft` — outcome
-`draft` (new commit) or `noop` (identical content). Files land in
-`docs/<feature-name>/` only; other MRs and `_changelog/` are untouched.
+`crates/cg-analyzer/src/understanding/` has two modes, selected by
+`CG_UNDERSTANDING_MODE` (`agent` default, `pipeline` fallback). Both mirror the
+result onto `mr/<feature-name>` via `cg-feature::ops::draft` — outcome `draft`
+(new commit) or `noop` (identical content). Files land in `docs/<feature-name>/`
+only; other MRs and `_changelog/` are untouched. Full flow, prompts and
+troubleshooting: `docs/understanding.md`.
+
+- **agent** (default): the orchestrator first builds an **AST baseline** from
+  the index (persisted in the DB, read back by `GET /api/features/{repo_id}/ast-baseline`),
+  registers two custom agents on the opencode control plane
+  (`cg-repo-understanding` writes the documents, `cg-repo-review` reviews the
+  top modules), stages the tree under
+  `<feature-root>/staging/<repo_id>/<session>/docs/<feature>/`, validates it and
+  mirrors it: the six required documents (`overview.md`, `architecture.md`,
+  `modules/index.md`, `symbols.md`, `call-graph.md`, `glossary.md`), per-directory
+  `index.md`, deterministic `modules/<m>/chain.json`, and — when at least one
+  module was reviewed — `review/<slug>.json`, `review/index.md` and
+  `review.json`. A failed document session is replaced by a deterministic
+  placeholder summary and a failed review session by an `unverified` placeholder
+  report (both only add warnings; the draft still lands). Confirmed review edges
+  (`source=review`) are written to the code-graph DB, not to the document repo.
+- **pipeline** (fallback): builds a **bounded digest** from the code-graph DB
+  plus the local checkout, asks the LLM for the document set (`overview.md`,
+  `architecture.md`, `modules.md`, `symbols.md`, `call-graph.md`, `glossary.md`)
+  in one session per document and adds a deterministic `index.json` (no LLM).
+
 Transport is the existing opencode server client (`OPENCODER_SERVER_URL` +
-`OPENCODER_API_KEY`), one session per document, optionally with a model
-override (`CG_LLM_MODEL`).
+`OPENCODER_API_KEY`), optionally with a model override (`CG_LLM_MODEL`).
 
 Triggers:
 
@@ -158,9 +185,15 @@ Triggers:
 
 Knobs: `CG_DOC_FEATURE_NAME` (default `仓库理解`; also the branch suffix and
 the docs namespace), `CG_DOC_TIMEOUT_SECS` (default `900`, clamp `60..3600`,
-per document), `CG_LLM_MODEL` (optional). Session lane / primary agent
-default to `agent` / `plan`, overridable via `CG_LLM_SESSION_KIND` /
-`CG_LLM_AGENT` (client-side session parameters, see `docs/opencode-server.md`).
+per document or review session), `CG_LLM_MODEL` (optional),
+`CG_UNDERSTANDING_MODE` (`agent` default | `pipeline`), and — agent mode only —
+`CG_REVIEW_MODULE_CAP` (default `10`: how many of the top modules get a review
+session, hence how many `review/<slug>.json` files the draft carries; `0`
+skips the review stage entirely; invalid values warn and fall back to `10`).
+Session lane / primary agent default to `agent` / `plan`, overridable via
+`CG_LLM_SESSION_KIND` / `CG_LLM_AGENT` (client-side session parameters, see
+`docs/opencode-server.md`; in agent mode the document and review sessions use
+the custom agents instead of `CG_LLM_AGENT`).
 Generation is single-flight per feature repo_id: a second trigger while one runs
 is a no-op (`{started:false, running:true}`).
 

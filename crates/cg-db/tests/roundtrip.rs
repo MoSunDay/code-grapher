@@ -135,6 +135,7 @@ async fn full_roundtrip() {
                 confidence: 1.0,
                 evidence: None,
                 task_id: None,
+                line: None,
             },
             NewEdge {
                 caller_id: ids["main"],
@@ -144,6 +145,7 @@ async fn full_roundtrip() {
                 confidence: 1.0,
                 evidence: None,
                 task_id: None,
+                line: None,
             },
         ],
     )
@@ -241,6 +243,7 @@ async fn repo_delete_cascades() {
             confidence: 1.0,
             evidence: None,
             task_id: None,
+            line: None,
         }],
     )
     .await

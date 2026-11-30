@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/review-report/1",
+  "title": "ReviewReport",
+  "description": "One module review report, staged by the review agent with `write_review_report` at `docs/<feature>/review/<slug>.json` (`ReviewReport` in crates/cg-analyzer/src/understanding/tools/report.rs, `REPORT_SCHEMA`). The gateway is the only writer: it validates the argument object with the rules below and stores exactly the typed document (`serde_json::to_string_pretty`, key order `schema, module, verdict, summary, dynamic_facts, edges, missing`; optional fields that are absent/null are omitted). Violations are the `invalid_report` error. The orchestrator re-parses every staged `review/*.json` with the same validator during the `complete` stage (`review::report::parse`), so a file that was edited by hand and no longer validates is ignored with a warning. Placeholder reports written by Rust for a module whose review session failed share this shape: `verdict: \"unverified\"`, empty `dynamic_facts` / `edges`, `summary` = `评审会话未完成，模块文档尚未核验`, the reason in `missing[0]`. Length limits are UTF-8 **byte** limits enforced by the gateway (`str::len`), not characters; a JSON Schema validator counts characters for `maxLength`, so multi-byte text can satisfy `maxLength` and still be rejected with `invalid_report`. Schema of the file path: `review/<slug>.json` with `slug` = `[A-Za-z0-9][A-Za-z0-9_-]{0,63}` (no dots). Default slug (`tools::slug::slug_of`, injective, never skipped): every `/` of the module name → `-`, every literal `-` doubled (`crates/cg-core` → `crates-cg--core`, `crates/cg/core` → `crates-cg-core`); a name with any other character, a non-alphanumeric first character or more than 64 chars → `u` + 16 hex chars (FNV-1a of the module name). An explicit `path` must equal the derived one (otherwise `invalid_report`).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "module", "verdict", "dynamic_facts", "edges", "missing"],
+  "properties": {
+    "schema": { "const": "code-grapher/understanding/review-report/1" },
+    "module": { "$ref": "#/$defs/text", "description": "Module path exactly as `list_modules` / the AST baseline return it (`crates/cg-core`)." },
+    "verdict": {
+      "enum": ["confirmed", "incorrect", "unverified"],
+      "description": "`confirmed`: every checked relation matches the source; `incorrect`: the source contradicts at least one relation; `unverified`: evidence insufficient (also the placeholder verdict)."
+    },
+    "summary": { "type": "string", "maxLength": 2048, "description": "Optional conclusion prose (may be blank), ≤ 2048 bytes." },
+    "dynamic_facts": {
+      "type": "array", "maxItems": 200,
+      "description": "Calls the AST cannot see, asserted by the reviewer. Persisted by the `complete` stage as `repo_dynamic_facts` rows with source `review` (replaced wholesale per run), `subject`/`object`/`kind`/`confidence`/`evidence`/`detail`/`module` copied from the fact.",
+      "items": { "$ref": "#/$defs/fact" }
+    },
+    "edges": {
+      "type": "array", "maxItems": 200,
+      "description": "Completion edges. Only entries with a non-blank `evidence` whose `from` is the exact `qual_path` of a known function / method / closure become `call_edges` rows with `source = review` (upsert on caller + callee_name + kind + source); the rest are counted in a `review_warnings` entry. The callee is bound (`callee_id`) only when exactly one function / method / closure of the repository matches `to` by `name` or `qual_path`. `line` is accepted but not persisted.",
+      "items": { "$ref": "#/$defs/edge" }
+    },
+    "missing": {
+      "type": "array", "maxItems": 100,
+      "items": { "$ref": "#/$defs/missingEntry" }
+    }
+  },
+  "$defs": {
+    "text": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S", "description": "Non-blank string of at most 512 bytes." },
+    "prose": { "type": "string", "maxLength": 2048, "description": "Optional prose of at most 2048 bytes (may be blank); omitted when absent/null." },
+    "confidence": { "type": "number", "minimum": 0, "maximum": 1, "description": "Required, inclusive range 0..=1." },
+    "line": { "type": "integer", "minimum": 1, "description": "Optional 1-based source line; omitted when absent/null. Non-integers or values < 1 are `invalid_report`." },
+    "fact": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["kind", "subject", "object", "confidence", "evidence"],
+      "description": "One dynamic fact (`ReviewFact`): keys exactly `kind, subject, object, detail, confidence, evidence, line` (`detail` / `line` optional).",
+      "properties": {
+        "kind": { "enum": ["dynamic_method", "callback", "fn_ptr", "macro"], "description": "The edge kinds the AST parser cannot produce." },
+        "subject": { "$ref": "#/$defs/text", "description": "Caller as `qual_path`." },
+        "object": { "$ref": "#/$defs/text", "description": "Callee name or `qual_path`." },
+        "detail": { "$ref": "#/$defs/prose" },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "evidence": { "$ref": "#/$defs/text", "description": "Required: `<path>:<line>` plus a short reason." },
+        "line": { "$ref": "#/$defs/line" }
+      }
+    },
+    "edge": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "to", "kind", "confidence"],
+      "description": "One completion edge (`ReviewEdge`): keys exactly `from, to, kind, detail, confidence, evidence, line` (`detail` / `evidence` / `line` optional).",
+      "properties": {
+        "from": { "$ref": "#/$defs/text", "description": "Caller `qual_path`; must match a known function-like symbol exactly to reach the graph." },
+        "to": { "$ref": "#/$defs/text", "description": "Callee name or `qual_path` (stored as `callee_name`)." },
+        "kind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
+        "confidence": { "$ref": "#/$defs/confidence" },
+        "evidence": { "$ref": "#/$defs/text", "description": "Optional in the schema, but an edge without non-blank evidence is **not** added to the graph." },
+        "detail": { "$ref": "#/$defs/prose" },
+        "line": { "$ref": "#/$defs/line" }
+      }
+    },
+    "missingEntry": { "type": "string", "minLength": 1, "maxLength": 512, "pattern": "\\S", "description": "One coverage gap: non-blank, ≤ 512 bytes (e.g. `docs for web/src`)." }
+  },
+  "examples": [
+    {
+      "schema": "code-grapher/understanding/review-report/1",
+      "module": "crates/cg-core",
+      "verdict": "incorrect",
+      "summary": "chain.json lists walk → Symbol::new but the source calls Symbol::from_ast (parser.rs:42)",
+      "dynamic_facts": [
+        { "kind": "callback", "subject": "cg_core::parser::walk", "object": "visit_fn", "detail": "boxed handler invoked through a trait object", "confidence": 0.9, "evidence": "crates/cg-core/src/parser.rs:42 — handler stored as Box<dyn Visitor>", "line": 42 }
+      ],
+      "edges": [
+        { "from": "cg_core::parser::walk", "to": "visit_fn", "kind": "fn_ptr", "confidence": 0.8, "evidence": "crates/cg-core/src/parser.rs:43 — visitor.visit_fn(...) is called, absent from the baseline", "line": 43 },
+        { "from": "cg_core::parser::walk", "to": "log_call", "kind": "direct_fn", "confidence": 0.5, "detail": "seen only in a comment; kept for the record" }
+      ],
+      "missing": [ "docs for web/src" ]
+    },
+    {
+      "schema": "code-grapher/understanding/review-report/1",
+      "module": "web/src",
+      "verdict": "unverified",
+      "summary": "评审会话未完成，模块文档尚未核验",
+      "dynamic_facts": [],
+      "edges": [],
+      "missing": [ "blocked: no ready online node can accept this execution" ]
+    }
+  ]
+}

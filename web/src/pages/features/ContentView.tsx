@@ -6,7 +6,9 @@ import { getBlob } from '../../api/features'
 import { QueryErrorAlert } from '../../components/QueryErrorAlert'
 import { formatSize } from '../../lib/format'
 import { BlobEditor } from './BlobEditor'
+import { ChainSourcesSummary } from './ChainSourcesSummary'
 import { MarkdownView } from './MarkdownView'
+import { parseChainSummary } from './chainSources'
 import { featureKeys } from './queryKeys'
 
 const noop = (): void => {}
@@ -144,11 +146,9 @@ function render(content: string | undefined, hint: string): ReactNode {
 }
 
 function JsonView({ content }: { content: string }): ReactNode {
+  let parsed: unknown
   try {
-    const parsed: unknown = JSON.parse(content)
-    return (
-      <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{JSON.stringify(parsed, null, 2)}</pre>
-    )
+    parsed = JSON.parse(content)
   } catch {
     return (
       <>
@@ -157,4 +157,11 @@ function JsonView({ content }: { content: string }): ReactNode {
       </>
     )
   }
+  const chain = parseChainSummary(parsed)
+  return (
+    <>
+      {chain !== null && <ChainSourcesSummary summary={chain} />}
+      <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{JSON.stringify(parsed, null, 2)}</pre>
+    </>
+  )
 }

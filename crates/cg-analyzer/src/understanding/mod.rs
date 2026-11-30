@@ -1,17 +1,20 @@
 //! Repository understanding: generate a document set with the local LLM and
 //! mirror it into the git-backed feature MR draft (`docs/<feature>/`).
 //!
-//! Two modes: `Agent` (custom opencoder agent + skill + HTTP tools, see
-//! `run.rs`) and `Pipeline` (Rust-built prompts, one-shot `plan` sessions).
+//! Two modes: `Agent` (custom opencoder agents + skills + HTTP tools, see
+//! `run.rs`; the top modules are then reviewed by `review/`) and `Pipeline`
+//! (Rust-built prompts, one-shot `plan` sessions).
 
 pub mod agent;
 pub mod b64;
+pub mod baseline;
 pub mod chain;
 pub mod digest;
 pub mod layout;
 pub mod pipeline;
 pub mod prompts;
 pub mod render;
+pub mod review;
 pub mod run;
 pub mod tasks;
 pub mod tools;
@@ -63,9 +66,12 @@ impl Mode {
 pub struct DocConfig {
     /// MR/branch name; documents live under `docs/<feature_name>/`.
     pub feature_name: String,
-    /// Per-document LLM timeout.
+    /// Per-document LLM timeout (also used for one review session).
     pub timeout: Duration,
     pub mode: Mode,
+    /// Modules reviewed per agent-mode run (`N = min(modules, review_cap)`;
+    /// `0` skips the review). Agent mode only.
+    pub review_cap: usize,
 }
 
 impl Default for DocConfig {
@@ -74,13 +80,15 @@ impl Default for DocConfig {
             feature_name: DEFAULT_FEATURE_NAME.to_string(),
             timeout: Duration::from_secs(900),
             mode: Mode::Agent,
+            review_cap: review::DEFAULT_CAP,
         }
     }
 }
 
 impl DocConfig {
     /// `CG_DOC_FEATURE_NAME`, `CG_DOC_TIMEOUT_SECS` (60..=3600),
-    /// `CG_UNDERSTANDING_MODE` (`agent` | `pipeline`).
+    /// `CG_UNDERSTANDING_MODE` (`agent` | `pipeline`),
+    /// `CG_REVIEW_MODULE_CAP` (see [`review::cap`]).
     pub fn from_env() -> Self {
         let mut cfg = DocConfig::default();
         if let Ok(name) = std::env::var("CG_DOC_FEATURE_NAME") {
@@ -95,6 +103,7 @@ impl DocConfig {
             }
         }
         cfg.mode = Mode::from_env();
+        cfg.review_cap = review::cap::from_env();
         cfg
     }
 }
@@ -107,14 +116,20 @@ pub struct ToolEndpoint {
     /// Session id bound into the token; the gateway derives the staging
     /// directory from it, so the orchestrator must use the same value.
     pub session: String,
-    /// Bearer token scoped to one repo / feature / session.
+    /// Bearer token scoped to one repo / feature / session (production role).
     pub token: String,
+    /// Second token of the same session minted for the review role
+    /// (`ToolRole::Review`); absent when no review is scheduled.
+    #[serde(default)]
+    pub review_token: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DocProgress {
-    /// Agent: `register` | `prepare` | `generate` | `write`;
-    /// pipeline: `digest` | `generate` | `write`.
+    /// Agent, in order: `ast` (baseline built and persisted) | `register` |
+    /// `prepare` | `generate` (one per document) | `review` (one per module,
+    /// review agent running) | `complete` (reports persisted, dynamic edges
+    /// applied) | `write`; pipeline: `digest` | `generate` | `write`.
     pub stage: &'static str,
     pub doc: String,
     pub done: usize,
@@ -140,6 +155,15 @@ pub struct DocResult {
     /// Non-fatal problems (e.g. a document that fell back to the digest).
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Agent mode: modules with a review report (placeholders included);
+    /// `0` in pipeline mode or with `review_cap = 0`.
+    #[serde(default)]
+    pub reviewed: usize,
+    /// Agent mode: per-module review problems (`review/<slug>.json: …`,
+    /// the module then carries an `unverified` placeholder) and edges that
+    /// were not added to the graph.
+    #[serde(default)]
+    pub review_warnings: Vec<String>,
 }
 
 /// Dispatch by `cfg.mode`. Agent mode needs the tool gateway endpoint, which

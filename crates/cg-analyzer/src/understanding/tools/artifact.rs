@@ -1,12 +1,13 @@
 //! Artifact tools: deterministic chain/index generation, staged writes and
 //! the final validation + mirror into the feature draft.
 
+use super::graph;
+use super::report::REPORT_DIR;
 use super::{required_str, str_arg, ToolContext, ToolError};
-use crate::understanding::chain::{self, ModuleFacts};
+use crate::understanding::chain;
 use crate::understanding::layout::{self, Artifact, IndexEntry};
 use crate::understanding::validate;
 use anyhow::{Context, Result};
-use cg_db::{edges, files, symbols};
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
 
@@ -40,7 +41,8 @@ pub fn resolve_artifact_path(
 }
 
 /// Strip an optional `docs/<feature>/` prefix and reject foreign namespaces.
-fn normalize_rel(feature: &str, rel: &str) -> Result<String, ToolError> {
+/// Shared with the review tools, which add their own namespace rule on top.
+pub(crate) fn normalize_rel(feature: &str, rel: &str) -> Result<String, ToolError> {
     let rel = rel.trim();
     if rel.is_empty() {
         return Err(ToolError::bad_request("path is required"));
@@ -56,6 +58,32 @@ fn normalize_rel(feature: &str, rel: &str) -> Result<String, ToolError> {
         return Err(ToolError::forbidden("absolute paths are not allowed"));
     }
     Ok(rel.to_string())
+}
+
+/// True when `rel` (already normalised, relative to `docs/<feature>/`) points
+/// into the review namespace: the report directory ([`REPORT_DIR`], one
+/// `<slug>.json` per module plus `index.md`), the aggregate `<REPORT_DIR>.json`
+/// or the directory entry itself (which would block the reviewer's writes).
+/// Only the first component counts, so a module may keep a nested `review`
+/// document of its own.
+pub fn is_review_path(rel: &str) -> bool {
+    let first = rel.split('/').next().unwrap_or("");
+    first == REPORT_DIR || first.strip_suffix(".json") == Some(REPORT_DIR)
+}
+
+/// Production tools may never write into the review namespace: reports are
+/// produced only by the review role (`write_review_report`) and by the Rust
+/// orchestrator (`review::complete`), which calls [`write`] directly instead of
+/// going through the agent-facing handlers guarded here.
+pub(crate) fn reject_review_path(rel: &str) -> Result<(), ToolError> {
+    if is_review_path(rel) {
+        return Err(ToolError::new(
+            "forbidden",
+            format!("{rel:?} belongs to the review namespace; production tools may not write it"),
+            "only the review role writes review/<slug>.json (write_review_report)",
+        ));
+    }
+    Ok(())
 }
 
 /// List every staged file as `(docs/<feature>/<rel>, content)`.
@@ -97,7 +125,8 @@ fn feature_of(root: &Path) -> String {
         .unwrap_or_default()
 }
 
-async fn write(
+/// Bounded write of one staged file; returns the normalised relative path.
+pub(crate) async fn write(
     staging: &Path,
     feature: &str,
     rel: &str,
@@ -120,15 +149,17 @@ async fn write(
 /// `ensure_module_chain`: build and write `modules/.../chain.json`.
 pub async fn ensure_module_chain(ctx: &ToolContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let module = required_str(args, "module")?;
-    let facts = module_facts(ctx.conn, ctx.repo.id, &module)
+    let base = str_arg(args, "path")?.unwrap_or_else(|| format!("modules/{module}"));
+    let rel = format!("{base}/chain.json");
+    reject_review_path(&normalize_rel(ctx.feature, &rel)?)?;
+    let facts = graph::repo_facts(ctx.conn, ctx.repo.id)
         .await
         .map_err(internal)?;
+    let facts = chain::module_facts(&module, &facts);
     if facts.files.is_empty() {
         return Err(ToolError::not_found(format!("unknown module {module:?}")));
     }
     let chain = chain::build(&facts);
-    let base = str_arg(args, "path")?.unwrap_or_else(|| format!("modules/{module}"));
-    let rel = format!("{base}/chain.json");
     let json = chain::to_json(&chain).map_err(internal)?;
     write(ctx.staging, ctx.feature, &rel, &json).await?;
     Ok(json!({
@@ -151,6 +182,7 @@ pub async fn ensure_index_md(ctx: &ToolContext<'_>, args: &Value) -> Result<Valu
     } else {
         format!("{dir}/{}", layout::INDEX_FILE)
     };
+    reject_review_path(&normalize_rel(ctx.feature, &rel)?)?;
     let path = resolve_artifact_path(ctx.staging, ctx.feature, &rel)?;
     if path.exists() {
         return Ok(json!({ "ok": true, "created": false, "path": rel }));
@@ -202,6 +234,7 @@ fn auto_entries(index_path: &Path, _dir: &str) -> Vec<IndexEntry> {
 pub async fn write_artifact(ctx: &ToolContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let path = required_str(args, "path")?;
     let content = required_str(args, "content")?;
+    reject_review_path(&normalize_rel(ctx.feature, &path)?)?;
     let lines = layout::count_lines(&content);
     if path.ends_with(".md") && lines > layout::MAX_LINES {
         return Err(ToolError::new(
@@ -218,6 +251,7 @@ pub async fn write_artifact(ctx: &ToolContext<'_>, args: &Value) -> Result<Value
 pub async fn split_markdown(ctx: &ToolContext<'_>, args: &Value) -> Result<Value, ToolError> {
     let path = required_str(args, "path")?;
     let content = required_str(args, "content")?;
+    reject_review_path(&normalize_rel(ctx.feature, &path)?)?;
     let result = layout::split_markdown(&path, &content);
     let mut written = Vec::new();
     for part in &result.parts {
@@ -311,55 +345,7 @@ pub async fn finalize_artifacts(ctx: &ToolContext<'_>) -> Result<Value, ToolErro
     }))
 }
 
-async fn module_facts(
-    conn: &libsql::Connection,
-    repo_id: i64,
-    module: &str,
-) -> Result<ModuleFacts> {
-    let file_rows = files::list(conn, repo_id).await?;
-    let files: Vec<cg_core::FileRow> = file_rows
-        .iter()
-        .filter(|f| layout::module_of(&f.path) == module)
-        .cloned()
-        .collect();
-    let (_, symbol_rows) = symbols::list(
-        conn,
-        repo_id,
-        &symbols::SymbolFilter {
-            kind: None,
-            q: None,
-            file_id: None,
-            limit: 5000,
-            offset: 0,
-        },
-    )
-    .await?;
-    let symbols: Vec<cg_core::SymbolRow> = symbol_rows
-        .iter()
-        .filter(|s| {
-            s.file_path
-                .as_deref()
-                .map(|p| layout::module_of(p) == module)
-                .unwrap_or(false)
-        })
-        .cloned()
-        .collect();
-    let ids: std::collections::BTreeSet<i64> = symbols.iter().map(|s| s.id).collect();
-    let edge_rows = edges::list_repo(conn, repo_id, 5000).await?;
-    let edges: Vec<cg_core::EdgeRow> = edge_rows
-        .iter()
-        .filter(|e| ids.contains(&e.caller_id))
-        .cloned()
-        .collect();
-    Ok(ModuleFacts {
-        module: module.to_string(),
-        files,
-        symbols,
-        edges,
-    })
-}
-
-fn internal<E: Into<anyhow::Error>>(e: E) -> ToolError {
+pub(crate) fn internal<E: Into<anyhow::Error>>(e: E) -> ToolError {
     let e = e.into();
     ToolError::new(
         "internal",
@@ -387,3 +373,7 @@ pub fn artifact(path: &str, content: &str) -> Artifact {
         content: content.to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "artifact_guard_tests.rs"]
+mod guard_tests;

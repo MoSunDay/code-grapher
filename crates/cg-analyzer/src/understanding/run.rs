@@ -1,10 +1,17 @@
-//! Agent mode: register the custom agent + skill on the opencoder control
-//! plane, pre-generate module chains into a session staging area, run one
-//! document session per task, then validate and mirror the staged tree.
+//! Agent mode: snapshot the graph (`ast`), register the custom agents and
+//! skills on the opencoder control plane (`register`), pre-generate module
+//! chains into a session staging area (`prepare`), run one document session
+//! per task (`generate`), review the top modules (`review`), persist the
+//! review (`complete`), then validate and mirror the staged tree (`write`).
+//!
+//! Progress: `total = 11 + N` with `N` reviewed modules; `done` per stage is
+//! `ast` 0 · `register` 1 · `prepare` 2 · `generate` 3..=8 · `review`
+//! 9..=8+N · `complete` 9+N · `write` 11+N.
 
 use super::agent;
+use super::review::{self};
 use super::tasks;
-use super::tools::{self, artifact, graph, ToolContext, ToolScope};
+use super::tools::{self, artifact, graph, ToolContext, ToolRole, ToolScope};
 use super::{digest, prompts, DocConfig, DocProgress, DocResult, Mode, ToolEndpoint};
 use crate::opencode::OpencodeClient;
 use anyhow::{anyhow, Context, Result};
@@ -15,8 +22,9 @@ use serde_json::{json, Value};
 use std::path::Path;
 use std::time::Instant;
 
-/// Modules whose `chain.json` is pre-generated (the gateway cap).
-const MODULE_CAP: usize = 50;
+/// Modules whose `chain.json` is pre-generated (the gateway cap); the review
+/// takes the first `CG_REVIEW_MODULE_CAP` of the same ranking.
+const MODULE_CAP: usize = graph::MAX_MODULES;
 
 /// Agent-mode generation; never approves (the draft enters `main` through
 /// human review only).
@@ -33,33 +41,51 @@ where
     F: Fn(DocProgress),
 {
     let started = Instant::now();
-    let total = 2 + tasks::TASKS.len() + 1;
+    // Both checks come before the first session: a missing review token would
+    // otherwise only surface after the six document sessions.
+    require_review_token(endpoint)?;
+    // N has to be known before the first progress event.
+    let ranking = ranking(conn, repo.id).await?;
+    let targets = review::targets(&ranking, cfg.review_cap);
+    let total = review::total(targets.len());
     let mut warnings = Vec::new();
 
-    // 1. Control plane: agent + prompts + skill + tool docs.
+    // 1. AST baseline: the snapshot every review of this run is checked against.
     progress(DocProgress {
-        stage: "register",
+        stage: "ast",
         doc: String::new(),
         done: 0,
         total,
+        message: "生成 AST 基线…".into(),
+    });
+    let baseline = review::ast_stage(conn, repo).await?;
+
+    // 2. Control plane: both agents + prompts + skills + tool docs.
+    progress(DocProgress {
+        stage: "register",
+        doc: String::new(),
+        done: 1,
+        total,
         message: "注册 agent 与 skill…".into(),
     });
-    let registration = agent::register(client)
+    let registrations = agent::register_all(client)
         .await
-        .context("register the repo-understanding agent on the opencoder control plane")?;
-    tracing::info!(
-        agent = %registration.agent,
-        created = registration.created,
-        resources = ?registration.resources,
-        attempts = registration.attempts,
-        "repo-understanding agent registered"
-    );
+        .context("register the understanding agents on the opencoder control plane")?;
+    for registration in &registrations {
+        tracing::info!(
+            agent = %registration.agent,
+            created = registration.created,
+            resources = ?registration.resources,
+            attempts = registration.attempts,
+            "understanding agent registered"
+        );
+    }
 
-    // 2. Session staging area + deterministic module chains.
+    // 3. Session staging area + deterministic module chains.
     progress(DocProgress {
         stage: "prepare",
         doc: String::new(),
-        done: 1,
+        done: 2,
         total,
         message: "生成模块链路与暂存区…".into(),
     });
@@ -73,6 +99,7 @@ where
         repo_id: feature_repo_id.clone(),
         feature: cfg.feature_name.clone(),
         session: session.clone(),
+        role: ToolRole::Production,
     };
     let ctx = ToolContext {
         conn,
@@ -83,16 +110,16 @@ where
         staging: &staging,
         scope: &scope,
     };
-    let modules = module_docs(&ctx).await?;
+    let modules = module_docs(&ctx, &ranking).await?;
 
-    // 3. One session per document; the digest fallback keeps every slot filled.
+    // 4. One session per document; the digest fallback keeps every slot filled.
     let mut data: Option<digest::RepoDigest> = None;
     let (mut fallbacks, mut session_errors, mut last_error) = (0usize, 0usize, None);
     for (i, task) in tasks::TASKS.iter().enumerate() {
         progress(DocProgress {
             stage: "generate",
             doc: task.path.to_string(),
-            done: i + 2,
+            done: i + 3,
             total,
             message: format!("agent 生成 {} …", task.path),
         });
@@ -141,7 +168,34 @@ where
         }
     }
 
-    // 4. Validate the staged tree and mirror it onto the draft branch.
+    // 5. Review the top modules, then persist what the reviewers reported.
+    let (mut reviewed, mut review_warnings) = (0usize, Vec::new());
+    if !targets.is_empty() {
+        let run = review::review_modules(&review::run::ReviewRunArgs {
+            client,
+            ctx: &ctx,
+            cfg,
+            endpoint,
+            repo_name: &repo.name,
+            targets: &targets,
+            baseline: &baseline,
+            progress: &progress,
+        })
+        .await;
+        progress(DocProgress {
+            stage: "complete",
+            doc: String::new(),
+            done: review::DONE_BEFORE_REVIEW + targets.len(),
+            total,
+            message: "汇总评审结果并写入图谱…".into(),
+        });
+        let completed = review::complete(&ctx, &targets, &run, &session).await?;
+        reviewed = completed.reviewed;
+        review_warnings = run.warnings;
+        review_warnings.extend(completed.warnings);
+    }
+
+    // 6. Validate the staged tree and mirror it onto the draft branch.
     progress(DocProgress {
         stage: "write",
         doc: String::new(),
@@ -179,7 +233,34 @@ where
         mode: Mode::Agent,
         agent: Some(agent::AGENT_NAME.to_string()),
         warnings,
+        reviewed,
+        review_warnings,
     })
+}
+
+/// The review token is mandatory in agent mode: without it no module could be
+/// reviewed even when a cap is configured. The token value itself is never
+/// logged (only the fact that it is blank).
+fn require_review_token(endpoint: &ToolEndpoint) -> Result<()> {
+    match endpoint.review_token.as_deref().map(str::trim) {
+        Some(token) if !token.is_empty() => Ok(()),
+        _ => Err(anyhow!(
+            "agent mode needs a review token for the cg-repo-review sessions \
+             (ToolEndpoint.review_token is blank); run through a tool gateway that \
+             mints both role tokens (the cg-server daemon or the ephemeral cg-cli \
+             gateway)"
+        )),
+    }
+}
+
+/// The `list_modules` ranking (LOC desc, name asc), cut at [`MODULE_CAP`].
+async fn ranking(conn: &Connection, repo_id: i64) -> Result<Vec<graph::ModuleInfo>> {
+    let files = cg_db::files::list(conn, repo_id)
+        .await
+        .context("list indexed files")?;
+    let mut modules = graph::module_infos(&files);
+    modules.truncate(MODULE_CAP);
+    Ok(modules)
 }
 
 fn reset_dir(dir: &Path) -> Result<()> {
@@ -189,24 +270,20 @@ fn reset_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("create {}", dir.display()))
 }
 
-/// Pre-generate `chain.json` for every listed module and return
+/// Pre-generate `chain.json` for every ranked module and return
 /// `(module, module document path)`.
-async fn module_docs(ctx: &ToolContext<'_>) -> Result<Vec<(String, String)>> {
-    let listed = graph::list_modules(ctx.conn, ctx.repo.id, MODULE_CAP)
-        .await
-        .context("list modules")?;
+async fn module_docs(
+    ctx: &ToolContext<'_>,
+    ranking: &[graph::ModuleInfo],
+) -> Result<Vec<(String, String)>> {
     let mut out = Vec::new();
-    for module in listed["modules"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default()
-    {
-        let (Some(name), Some(suggested)) =
-            (module["name"].as_str(), module["suggested_path"].as_str())
+    for module in ranking {
+        let name = module.name.as_str();
+        let Some(chain_dir) = module
+            .suggested_path
+            .strip_suffix(".md")
+            .filter(|d| !d.is_empty())
         else {
-            continue;
-        };
-        let Some(chain_dir) = suggested.strip_suffix(".md").filter(|d| !d.is_empty()) else {
             continue;
         };
         let args = json!({ "module": name, "path": chain_dir });
@@ -250,6 +327,29 @@ fn str_of<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn endpoint(review_token: Option<&str>) -> ToolEndpoint {
+        ToolEndpoint {
+            base_url: "http://127.0.0.1:7800".into(),
+            session: "s1".into(),
+            token: "production".into(),
+            review_token: review_token.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn review_token_is_required_and_must_not_be_blank() {
+        assert!(require_review_token(&endpoint(Some("r"))).is_ok());
+        for bad in [None, Some(""), Some("   ")] {
+            let err = require_review_token(&endpoint(bad))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("review token"), "{err}");
+            // both gateway flavours mint the token; never blame cg-server alone
+            assert!(err.contains("ephemeral"), "{err}");
+            assert!(!err.contains("run through cg-server"), "{err}");
+        }
+    }
 
     #[test]
     fn session_id_is_plain_hex_for_staging_dir() {

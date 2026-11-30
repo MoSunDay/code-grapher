@@ -8,6 +8,7 @@ pub async fn health(State(_): State<crate::state::AppState>) -> Json<serde_json:
     Json(serde_json::json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
 }
 
+pub mod artifacts;
 pub mod features;
 pub mod files;
 pub mod repos;
@@ -34,6 +35,15 @@ pub fn router(state: AppState) -> Router {
             get(features::changelog),
         )
         .route("/api/features/{repo_id}/draft", post(features::draft))
+        .route(
+            "/api/features/{repo_id}/ast-baseline",
+            get(artifacts::ast_baseline),
+        )
+        .route("/api/features/{repo_id}/review", get(artifacts::review))
+        .route(
+            "/api/features/{repo_id}/dynamic-facts",
+            get(artifacts::dynamic_facts),
+        )
         .route(
             "/api/features/{repo_id}/generate",
             get(understanding::status).post(understanding::generate),

@@ -1,16 +1,24 @@
-//! The `cg-repo-understanding` agent and its `repo-understanding` skill,
-//! embedded from `.opencode/` and registered idempotently on the opencoder
-//! control plane (agents cannot be deleted there, so every start re-syncs).
+//! Agents of the understanding pipeline: a pure [`AgentSpec`] (identity,
+//! embedded prompt/skill files, tool role), the bundle derived from it
+//! (`bundle.rs`), idempotent registration on the opencoder control plane
+//! (agents cannot be deleted there, so every start re-syncs) and
+//! one-document sessions. The production agent `cg-repo-understanding` +
+//! skill `repo-understanding` is defined here; the reviewer in `review.rs`.
+
+pub mod bundle;
+pub mod review;
 
 use super::b64;
 use crate::opencode::OpencodeClient;
-use crate::understanding::tools;
+use crate::understanding::tools::ToolRole;
 use anyhow::{anyhow, Context, Result};
 use reqwest::StatusCode;
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
+
+pub use bundle::{AgentBundle, ResourceFile};
 
 pub const AGENT_NAME: &str = "cg-repo-understanding";
 pub const SKILL_NAME: &str = "repo-understanding";
@@ -38,88 +46,55 @@ const MAX_ATTEMPTS: u32 = 3;
 const FILE_MODE: u32 = 384;
 const EXECUTABLE_MODE: u32 = 493;
 
-/// The tools category is a plain file store on the control plane; these files
-/// only document the gateway the agent reaches over HTTP.
-const TOOLS_README: &str = "# cg tool gateway (reference)\n\n\
-These files describe the HTTP tool gateway used by the `cg-repo-understanding` agent. \
-They are documentation for the control plane, not executable tools.\n\n\
-- `manifest.json` — machine-readable tool list (`code-grapher/understanding/tools/1`).\n\
-- Transport: `POST <cg-server>/api/tools/<name>` with `Authorization: Bearer <session token>` \
-and a JSON object body. The base URL and token are in the `TOOLS:` / `TOKEN:` header lines of every task.\n\
-- Failures are `{error, code, hint}`; `invalid_tree` lists every `path: message` pair.\n\
-- The agent calls the gateway through bash + curl; see the `repo-understanding` skill.\n";
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ResourceFile {
-    pub path: String,
-    pub content: String,
-    #[serde(rename = "executable")]
-    pub executable: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AgentBundle {
-    pub name: String,
-    pub skill: String,
+/// Pure description of one agent: control-plane identity, embedded files and
+/// the tool role whose manifest it is registered with. No behaviour.
+#[derive(Debug, Clone)]
+pub struct AgentSpec {
+    /// Control-plane agent name; sessions use it as primary agent.
+    pub name: &'static str,
+    /// Skill attached to every session; also the root of `skills`.
+    pub skill: &'static str,
+    /// Prompt category files (`soul.md`, `how.md`, `output.md`).
     pub prompts: Vec<ResourceFile>,
+    /// Skill category files, rooted at `<skill>/`.
     pub skills: Vec<ResourceFile>,
-    pub tools: Vec<ResourceFile>,
+    /// Whose tool manifest the agent is registered with.
+    pub role: ToolRole,
 }
 
-fn text(path: &str, content: &str) -> ResourceFile {
-    ResourceFile {
-        path: path.to_string(),
-        content: content.to_string(),
-        executable: false,
+/// The production agent: `cg-repo-understanding`, skill `repo-understanding`.
+pub fn production() -> AgentSpec {
+    AgentSpec {
+        name: AGENT_NAME,
+        skill: SKILL_NAME,
+        prompts: bundle::prompts(PROMPT_SOUL, PROMPT_HOW, PROMPT_OUTPUT),
+        skills: bundle::skill(
+            SKILL_NAME,
+            SKILL_MD,
+            &[
+                ("tools.md", SKILL_TOOLS),
+                ("layout.md", SKILL_LAYOUT),
+                ("chain.md", SKILL_CHAIN),
+            ],
+        ),
+        role: ToolRole::Production,
     }
 }
 
-fn skill_path(rel: &str) -> String {
-    format!("{SKILL_NAME}/{rel}")
+/// Every agent the pipeline registers, production first.
+pub fn specs() -> Vec<AgentSpec> {
+    vec![production(), review::spec()]
 }
 
-/// Everything that gets registered: prompts, skill files and gateway docs.
+/// Production bundle (what [`register`] syncs).
 pub fn bundle() -> AgentBundle {
-    AgentBundle {
-        name: AGENT_NAME.to_string(),
-        skill: SKILL_NAME.to_string(),
-        prompts: vec![
-            text("soul.md", PROMPT_SOUL),
-            text("how.md", PROMPT_HOW),
-            text("output.md", PROMPT_OUTPUT),
-        ],
-        skills: vec![
-            text(&skill_path("SKILL.md"), SKILL_MD),
-            text(&skill_path("references/tools.md"), SKILL_TOOLS),
-            text(&skill_path("references/layout.md"), SKILL_LAYOUT),
-            text(&skill_path("references/chain.md"), SKILL_CHAIN),
-        ],
-        tools: vec![
-            text(
-                "manifest.json",
-                &serde_json::to_string_pretty(&tools::manifest()).expect("manifest is json"),
-            ),
-            text("README.md", TOOLS_README),
-        ],
-    }
+    bundle::of(&production())
 }
 
-/// Plain-content projection of [`bundle`] for review / `cg` deploy output.
+/// Plain-content projection of every agent ([`specs`]) as
+/// `code-grapher/understanding/agents/1` — the `cg` deploy output.
 pub fn bundle_json() -> Value {
-    let b = bundle();
-    let files = |rows: &[ResourceFile]| -> Vec<Value> {
-        rows.iter()
-            .map(|f| json!({ "path": f.path, "content": f.content }))
-            .collect()
-    };
-    json!({
-        "schema": "code-grapher/understanding/agent/1",
-        "name": b.name,
-        "skill": b.skill,
-        "prompts": files(&b.prompts),
-        "skills": files(&b.skills),
-        "tools": files(&b.tools),
-    })
+    bundle::agents_json(&specs())
 }
 
 /// Control-plane upload rows: `{path, content_b64, mode}` (padded base64).
@@ -130,11 +105,7 @@ pub fn encode_files(files: &[ResourceFile]) -> Vec<Value> {
             json!({
                 "path": f.path,
                 "content_b64": b64::encode(f.content.as_bytes()),
-                "mode": if f.executable {
-                    EXECUTABLE_MODE
-                } else {
-                    FILE_MODE
-                },
+                "mode": if f.executable { EXECUTABLE_MODE } else { FILE_MODE },
             })
         })
         .collect()
@@ -146,12 +117,27 @@ pub fn decode_files(rows: &[Value]) -> Vec<(String, String)> {
     rows.iter()
         .filter_map(|row| {
             let path = row.get("path")?.as_str()?.to_string();
-            let encoded = row.get("content_b64")?.as_str()?;
-            let bytes = b64::decode(encoded)?;
-            let content = String::from_utf8(bytes).ok()?;
-            Some((path, content))
+            let bytes = b64::decode(row.get("content_b64")?.as_str()?)?;
+            Some((path, String::from_utf8(bytes).ok()?))
         })
         .collect()
+}
+
+/// `(path, content)` set of the current category rows.
+fn existing_set(rows: &[(String, String)]) -> BTreeSet<(&str, &str)> {
+    rows.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect()
+}
+
+/// Same shape as [`existing_set`], for the bundle rows.
+fn desired_set(files: &[ResourceFile]) -> BTreeSet<(&str, &str)> {
+    files
+        .iter()
+        .map(|f| (f.path.as_str(), f.content.as_str()))
+        .collect()
+}
+
+fn same_files(existing: &[(String, String)], desired: &[ResourceFile]) -> bool {
+    existing_set(existing) == desired_set(desired)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -164,11 +150,11 @@ pub struct Registration {
     pub attempts: u32,
 }
 
-/// Idempotent registration: create the agent when missing, then re-upload
-/// only the categories whose current files differ from [`bundle`].
-pub async fn register(client: &OpencodeClient) -> Result<Registration> {
-    let bundle = bundle();
-    let created = ensure_agent(client, &bundle.name).await?;
+/// Idempotent registration of one spec: create the agent when missing, then
+/// re-upload only the categories whose current files differ from its bundle.
+pub async fn register_spec(client: &OpencodeClient, spec: &AgentSpec) -> Result<Registration> {
+    let bundle = bundle::of(spec);
+    let created = ensure_agent(client, spec.name).await?;
     let mut resources = BTreeMap::new();
     let mut attempts = 0;
     for (cat, files) in [
@@ -176,16 +162,30 @@ pub async fn register(client: &OpencodeClient) -> Result<Registration> {
         ("skills", &bundle.skills),
         ("tools", &bundle.tools),
     ] {
-        let (state, used) = sync_category(client, &bundle.name, cat, files).await?;
+        let (state, used) = sync_category(client, spec.name, cat, files).await?;
         resources.insert(cat.to_string(), state.to_string());
         attempts += used;
     }
     Ok(Registration {
-        agent: bundle.name,
+        agent: spec.name.to_string(),
         created,
         resources,
         attempts,
     })
+}
+
+/// Idempotent registration of every agent in [`specs`], in order.
+pub async fn register_all(client: &OpencodeClient) -> Result<Vec<Registration>> {
+    let mut out = Vec::with_capacity(2);
+    for spec in specs() {
+        out.push(register_spec(client, &spec).await?);
+    }
+    Ok(out)
+}
+
+/// Production agent only (what `run.rs` and `cg-cli agent-register` use).
+pub async fn register(client: &OpencodeClient) -> Result<Registration> {
+    register_spec(client, &production()).await
 }
 
 /// `true` when the agent had to be created (409 counts as "already there").
@@ -262,31 +262,30 @@ async fn sync_category(
     ))
 }
 
-fn same_files(existing: &[(String, String)], desired: &[ResourceFile]) -> bool {
-    let current: BTreeSet<(&str, &str)> = existing
-        .iter()
-        .map(|(p, c)| (p.as_str(), c.as_str()))
-        .collect();
-    let wanted: BTreeSet<(&str, &str)> = desired
-        .iter()
-        .map(|f| (f.path.as_str(), f.content.as_str()))
-        .collect();
-    current == wanted
-}
-
-/// One document: fresh session on [`AGENT_NAME`], skill attached, prompt,
-/// wait for the reply, session deleted.
-pub async fn run_document(
+/// One document on `spec`: fresh session with `spec.name` as primary agent,
+/// `spec.skill` attached, prompt, wait for the reply, session deleted.
+pub async fn run_document_spec(
     client: &OpencodeClient,
+    spec: &AgentSpec,
     title: &str,
     prompt: &str,
     timeout: Duration,
 ) -> Result<String> {
     client
         .clone()
-        .with_agent(Some(AGENT_NAME))
-        .complete_with_skill(title, prompt, timeout, Some(SKILL_NAME))
+        .with_agent(Some(spec.name))
+        .complete_with_skill(title, prompt, timeout, Some(spec.skill))
         .await
+}
+
+/// Production document session ([`AGENT_NAME`] + [`SKILL_NAME`]).
+pub async fn run_document(
+    client: &OpencodeClient,
+    title: &str,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<String> {
+    run_document_spec(client, &production(), title, prompt, timeout).await
 }
 
 #[cfg(test)]
@@ -295,50 +294,17 @@ mod tests {
 
     #[test]
     fn decode_files_roundtrips_encode_files_and_skips_broken_rows() {
-        let decoded = decode_files(&encode_files(&bundle().prompts));
-        let paths: Vec<&str> = decoded.iter().map(|(p, _)| p.as_str()).collect();
-        assert_eq!(paths, ["soul.md", "how.md", "output.md"]);
+        let decoded = decode_files(&encode_files(&production().prompts));
         assert_eq!(decoded[1].1, PROMPT_HOW);
-        let rows = encode_files(&bundle().skills);
+        let rows = encode_files(&production().skills);
         assert_eq!(rows[0]["mode"], FILE_MODE);
-        let b64_len = rows[0]["content_b64"].as_str().unwrap().len();
-        assert!(b64_len.is_multiple_of(4));
-        let broken = vec![json!({ "path": "x.md", "content_b64": "!!!" })];
-        assert!(decode_files(&broken).is_empty());
-    }
-
-    #[test]
-    fn bundle_has_the_registered_shape() {
-        let b = bundle();
-        assert_eq!(b.name, AGENT_NAME);
-        assert_eq!(b.skill, SKILL_NAME);
-        fn paths(files: &[ResourceFile]) -> Vec<&str> {
-            files.iter().map(|f| f.path.as_str()).collect()
-        }
-        assert_eq!(paths(&b.prompts), ["soul.md", "how.md", "output.md"]);
-        let expected = "repo-understanding/SKILL.md,repo-understanding/references/tools.md,\
-repo-understanding/references/layout.md,repo-understanding/references/chain.md";
-        assert_eq!(paths(&b.skills).join(","), expected);
-        assert_eq!(paths(&b.tools), ["manifest.json", "README.md"]);
-        let all: Vec<&ResourceFile> = b.prompts.iter().chain(&b.skills).chain(&b.tools).collect();
-        let filled = all.iter().all(|f| !f.content.trim().is_empty());
-        let unique: BTreeSet<&str> = all.iter().map(|f| f.path.as_str()).collect();
-        assert!(filled && all.iter().all(|f| !f.executable) && unique.len() == all.len());
-        let manifest: Value = serde_json::from_str(&b.tools[0].content).expect("manifest.json");
-        assert_eq!(manifest["schema"], "code-grapher/understanding/tools/1");
-        assert!(b.tools[1].content.contains("/api/tools/<name>"));
-        let v = bundle_json();
-        assert_eq!(v["schema"], "code-grapher/understanding/agent/1");
-        assert_eq!(v["prompts"].as_array().map(Vec::len), Some(3));
-        assert_eq!(v["skills"].as_array().map(Vec::len), Some(4));
-        assert_eq!(v["tools"].as_array().map(Vec::len), Some(2));
-        assert_eq!(v["skills"][0]["content"], SKILL_MD);
-        assert!(!v.to_string().contains("content_b64"));
+        assert_eq!(rows[0]["content_b64"].as_str().unwrap().len() % 4, 0);
+        assert!(decode_files(&[json!({ "path": "x.md", "content_b64": "!!!" })]).is_empty());
     }
 
     #[test]
     fn same_files_ignores_order_and_sees_content_changes() {
-        let desired = bundle().prompts;
+        let desired = production().prompts;
         let mut current = decode_files(&encode_files(&desired));
         assert!(same_files(&current, &desired));
         current.reverse();
@@ -346,5 +312,33 @@ repo-understanding/references/layout.md,repo-understanding/references/chain.md";
         current[0].1.push('\n');
         assert!(!same_files(&current, &desired));
         assert!(!same_files(&current[..2], &desired));
+    }
+
+    #[test]
+    fn production_spec_keeps_its_identity_and_files() {
+        let spec = production();
+        assert_eq!(
+            (spec.name, spec.skill, spec.role.as_str()),
+            (AGENT_NAME, SKILL_NAME, "production")
+        );
+        let b = bundle::of(&spec);
+        fn paths(files: &[ResourceFile]) -> Vec<&str> {
+            files.iter().map(|f| f.path.as_str()).collect()
+        }
+        assert_eq!(paths(&b.prompts), ["soul.md", "how.md", "output.md"]);
+        assert!(b
+            .skills
+            .iter()
+            .all(|f| f.path.starts_with("repo-understanding/")));
+        assert_eq!(paths(&b.tools), ["manifest.json", "README.md"]);
+        let all: Vec<&ResourceFile> = b.prompts.iter().chain(&b.skills).chain(&b.tools).collect();
+        assert!(all
+            .iter()
+            .all(|f| !f.content.trim().is_empty() && !f.executable));
+        assert_eq!(
+            all.iter().map(|f| &f.path).collect::<BTreeSet<_>>().len(),
+            all.len()
+        );
+        assert!(b.tools[1].content.contains("/api/tools/<name>"));
     }
 }

@@ -29,6 +29,8 @@ export function EdgeViewList({ edges, perspective, onSelect }: Props): ReactNode
         const resolved = ref !== null && ref !== undefined && ref.id !== undefined
         const name = ref?.name ?? (perspective === 'callee' ? edge.callee_name : '（未知调用方）')
         const location = resolved ? `${ref?.file?.path ?? ''}:${ref?.start_line ?? '?'}` : '未解析'
+        // 调用点行号（EdgeRow.line，旧服务端缺省/null 时不显示）：调用方文件中的实际调用位置
+        const callSite = typeof edge.line === 'number' ? ` · 调用点 L${edge.line}` : ''
         return (
           <List.Item key={String(edge.id)} style={{ padding: '6px 0' }}>
             <Space direction="vertical" size={0} style={{ width: '100%' }}>
@@ -50,6 +52,7 @@ export function EdgeViewList({ edges, perspective, onSelect }: Props): ReactNode
               </Space>
               <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>
                 {ref?.qual_path ?? ''} {location}
+                {callSite}
               </Typography.Text>
             </Space>
           </List.Item>

@@ -165,6 +165,8 @@ impl EdgeKind {
 pub enum EdgeSource {
     Ast,
     Llm,
+    /// Edge asserted during an understanding review (human or agent confirmed).
+    Review,
 }
 
 impl EdgeSource {
@@ -172,7 +174,17 @@ impl EdgeSource {
         match self {
             EdgeSource::Ast => "ast",
             EdgeSource::Llm => "llm",
+            EdgeSource::Review => "review",
         }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "ast" => EdgeSource::Ast,
+            "llm" => EdgeSource::Llm,
+            "review" => EdgeSource::Review,
+            _ => return None,
+        })
     }
 }
 
@@ -188,6 +200,9 @@ pub struct EdgeRow {
     pub confidence: f64,
     pub evidence: Option<String>,
     pub task_id: Option<i64>,
+    /// 1-based source line of the call site, when known.
+    #[serde(default)]
+    pub line: Option<i64>,
 }
 
 /// Edge ready for insertion: caller already resolved to a symbol id.
@@ -200,6 +215,8 @@ pub struct NewEdge {
     pub confidence: f64,
     pub evidence: Option<String>,
     pub task_id: Option<i64>,
+    /// 1-based source line of the call site, when known.
+    pub line: Option<i64>,
 }
 
 /// Call site as produced by the parser (caller referenced by qual path).
@@ -271,4 +288,59 @@ pub struct RunRow {
     pub edges: i64,
     pub duration_ms: Option<i64>,
     pub status: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_source_as_str_roundtrips() {
+        for s in [EdgeSource::Ast, EdgeSource::Llm, EdgeSource::Review] {
+            assert_eq!(EdgeSource::parse(s.as_str()), Some(s));
+        }
+        assert_eq!(EdgeSource::Review.as_str(), "review");
+        assert_eq!(EdgeSource::parse("Review"), None);
+        assert_eq!(EdgeSource::parse(""), None);
+    }
+
+    #[test]
+    fn edge_source_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&EdgeSource::Review).unwrap(),
+            "\"review\""
+        );
+        let back: EdgeSource = serde_json::from_str("\"review\"").unwrap();
+        assert_eq!(back, EdgeSource::Review);
+        let legacy: EdgeSource = serde_json::from_str("\"llm\"").unwrap();
+        assert_eq!(legacy, EdgeSource::Llm);
+    }
+
+    #[test]
+    fn edge_rows_carry_optional_line() {
+        let edge = EdgeRow {
+            id: 1,
+            repo_id: 1,
+            caller_id: 2,
+            callee_id: None,
+            callee_name: "g".into(),
+            kind: EdgeKind::DirectFn,
+            source: EdgeSource::Review,
+            confidence: 0.9,
+            evidence: None,
+            task_id: None,
+            line: Some(12),
+        };
+        let json = serde_json::to_value(&edge).unwrap();
+        assert_eq!(json["line"], serde_json::json!(12));
+        assert_eq!(json["source"], serde_json::json!("review"));
+        // payloads produced before the column existed still deserialize
+        let legacy = serde_json::json!({
+            "id": 1, "repo_id": 1, "caller_id": 2, "callee_id": null,
+            "callee_name": "g", "kind": "direct_fn", "source": "ast",
+            "confidence": 1.0, "evidence": null, "task_id": null
+        });
+        let row: EdgeRow = serde_json::from_value(legacy).unwrap();
+        assert_eq!(row.line, None);
+    }
 }

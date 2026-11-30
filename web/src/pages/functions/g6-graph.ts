@@ -2,9 +2,9 @@ import { Graph } from '@antv/g6'
 import type { CallGraph, Id } from '../../api/types'
 import {
   CENTER_NODE_COLOR,
-  EDGE_SOURCE_META,
   KIND_NODE_COLORS,
   UNRESOLVED_NODE_COLOR,
+  edgeSourceMeta,
 } from '../../theme'
 
 interface GraphNodeDatum {
@@ -102,10 +102,8 @@ export async function mountCallGraph(
     },
     edge: {
       style: {
-        stroke: (d) =>
-          text(field(d, 'edgeSource')) === 'llm'
-            ? EDGE_SOURCE_META.llm.line
-            : EDGE_SOURCE_META.ast.line,
+        // 单一表查表着色：ast / llm / review 各自取 EDGE_SOURCE_META，未知来源走中性灰兜底而非 AST/LLM
+        stroke: (d) => edgeSourceMeta(text(field(d, 'edgeSource'))).line,
         lineWidth: 1.2,
         endArrow: true,
         lineDash: (d) => (flag(field(d, 'unresolved')) ? [4, 4] : []),

@@ -1,10 +1,17 @@
 #!/usr/bin/env bash
-# Register the code-grapher repo-understanding agent + skill on the opencoder
-# control plane (idempotent: only changed resources are re-uploaded).
+# Register the code-grapher understanding agents on the opencoder control
+# plane (idempotent: only changed resources are re-uploaded):
+#   cg-repo-understanding  + skill repo-understanding         (production role)
+#   cg-repo-review         + skill repo-understanding-review  (review role)
 #
 # usage: scripts/register-agent.sh [--print]
-#   --print        only emit the agent bundle JSON (no control-plane contact)
+#   --print        only emit the agent bundle JSON (both agents, schema
+#                  code-grapher/understanding/agents/1; no control-plane contact)
 #   CG_RELEASE=1   run the release build of cg-cli instead of debug
+#
+# After a real registration the script lists the control plane's agents and
+# fails when one of the two is missing, so a half-registered deployment is
+# never mistaken for a complete one.
 #
 # Credentials never live in this file: the operator's environment must export
 # OPENCODER_SERVER_URL and OPENCODER_API_KEY (docs/opencode-server.md); the
@@ -52,19 +59,29 @@ if [ "$print" -eq 1 ]; then
   exit 0
 fi
 
-# Optional: show what the control plane now knows. Best effort only.
-if command -v curl >/dev/null 2>&1; then
-  echo "registered agents on ${OPENCODER_SERVER_URL}:"
-  list=$(curl -sS --max-time 30 --fail \
-    -H "Authorization: Bearer ${OPENCODER_API_KEY}" \
-    -H "Accept: application/json" \
-    "${OPENCODER_SERVER_URL%/}/api/agents") || {
-    echo "  (could not list agents: curl failed)" >&2
-    exit 0
-  }
-  if command -v jq >/dev/null 2>&1; then
-    printf '%s\n' "$list" | jq -r '.agents[]? | "  \(.name)"'
-  else
-    printf '  %s\n' "$list"
-  fi
+# Both agents must now be known to the control plane. Verification needs curl
+# and jq; without them the step is skipped (and said so), never guessed.
+if ! command -v curl >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+  echo "cannot verify the registered agents (curl or jq missing)" >&2
+  exit 0
 fi
+if ! list=$(curl -sS --max-time 30 --fail \
+  -H "Authorization: Bearer ${OPENCODER_API_KEY}" \
+  -H "Accept: application/json" \
+  "${OPENCODER_SERVER_URL%/}/api/agents"); then
+  echo "could not list the agents on ${OPENCODER_SERVER_URL}: curl failed" >&2
+  exit 0
+fi
+
+registered=$(printf '%s\n' "$list" | jq -r '.agents[]? | .name' | sort -u)
+echo "registered agents on ${OPENCODER_SERVER_URL}:"
+printf '  %s\n' "$registered"
+
+missing=0
+for expected in cg-repo-understanding cg-repo-review; do
+  if ! printf '%s\n' "$registered" | grep -qx "$expected"; then
+    echo "agent $expected is not registered (cg-cli agent-register must register both agents)" >&2
+    missing=1
+  fi
+done
+exit "$missing"

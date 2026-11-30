@@ -2,7 +2,7 @@
 //! periodic refresh. Single-flight per feature repo_id, like index jobs.
 
 use crate::state::{AppState, DocStatus};
-use cg_analyzer::understanding::{self, DocConfig, DocProgress};
+use cg_analyzer::understanding::{self, DocConfig, DocProgress, DocResult};
 use cg_analyzer::OpencodeClient;
 use cg_core::repo_status::READY;
 use cg_core::Repo;
@@ -58,6 +58,29 @@ fn emit_progress(state: &AppState, repo: &Repo, feature_repo_id: &str, progress:
     }));
 }
 
+/// Broadcast frame of one finished run. Additive-only: `warnings` stays the
+/// document-stage problems, the review stage reports through the separate
+/// `reviewed` / `review_warnings` pair (pipeline runs send `0` / `[]`), so
+/// older clients keep working and neither list duplicates the other.
+fn done_payload(repo_id: i64, feature_repo_id: &str, res: &DocResult) -> Value {
+    json!({
+        "type": "doc_done",
+        "repo_id": repo_id,
+        "feature_repo_id": feature_repo_id,
+        "feature": res.feature,
+        "outcome": res.outcome,
+        "files": res.files,
+        "commit": res.commit,
+        "model": res.model,
+        "duration_ms": res.duration_ms,
+        "mode": res.mode,
+        "agent": res.agent,
+        "warnings": res.warnings,
+        "reviewed": res.reviewed,
+        "review_warnings": res.review_warnings,
+    })
+}
+
 /// Claim and spawn a generation job. Returns false when one already runs.
 pub fn spawn(
     state: AppState,
@@ -97,20 +120,7 @@ pub fn spawn(
                         .unwrap_or_else(|p| p.into_inner())
                         .insert(repo.id, fp);
                 }
-                state.emit(&json!({
-                    "type": "doc_done",
-                    "repo_id": repo.id,
-                    "feature_repo_id": feature_repo_id,
-                    "feature": res.feature,
-                    "outcome": res.outcome,
-                    "files": res.files,
-                    "commit": res.commit,
-                    "model": res.model,
-                    "duration_ms": res.duration_ms,
-                    "mode": res.mode,
-                    "agent": res.agent,
-                    "warnings": res.warnings,
-                }));
+                state.emit(&done_payload(repo.id, &feature_repo_id, &res));
                 "ok"
             }
             Err(e) => {
@@ -214,4 +224,70 @@ fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cg_analyzer::understanding::Mode;
+
+    fn result(mode: Mode, reviewed: usize, review_warnings: Vec<String>) -> DocResult {
+        DocResult {
+            feature: "仓库理解".into(),
+            outcome: "draft".into(),
+            commit: Some("abc123".into()),
+            files: 7,
+            model: None,
+            duration_ms: 42,
+            generated: vec!["overview.md".into()],
+            mode,
+            agent: (mode == Mode::Agent).then(|| "cg-repo-understanding".into()),
+            warnings: vec!["overview.md: agent fallback".into()],
+            reviewed,
+            review_warnings,
+        }
+    }
+
+    /// Event name and the pre-existing keys are untouched by the new fields.
+    #[test]
+    fn doc_done_keeps_the_legacy_shape() {
+        let v = done_payload(3, "org/repo", &result(Mode::Agent, 1, vec![]));
+        assert_eq!(v["type"], "doc_done");
+        assert_eq!(v["repo_id"], 3);
+        assert_eq!(v["feature_repo_id"], "org/repo");
+        assert_eq!(v["feature"], "仓库理解");
+        assert_eq!(v["outcome"], "draft");
+        assert_eq!(v["files"], 7);
+        assert_eq!(v["commit"], "abc123");
+        assert_eq!(v["model"], Value::Null);
+        assert_eq!(v["duration_ms"], 42);
+        assert_eq!(v["mode"], "agent");
+        assert_eq!(v["agent"], "cg-repo-understanding");
+        assert_eq!(v["warnings"], json!(["overview.md: agent fallback"]));
+    }
+
+    /// Review fields ride along and never mirror `warnings`.
+    #[test]
+    fn doc_done_carries_review_summary() {
+        let warning = "review/src.json: session error: boom".to_string();
+        let v = done_payload(
+            3,
+            "org/repo",
+            &result(Mode::Agent, 2, vec![warning.clone()]),
+        );
+        assert_eq!(v["reviewed"], 2);
+        assert_eq!(v["review_warnings"], json!([warning]));
+        assert_eq!(v["warnings"], json!(["overview.md: agent fallback"]));
+    }
+
+    /// Pipeline runs have no review: the keys still arrive as `0` / `[]`
+    /// (never null), so typed clients need no mode branch.
+    #[test]
+    fn doc_done_review_defaults_for_pipeline() {
+        let v = done_payload(3, "org/repo", &result(Mode::Pipeline, 0, vec![]));
+        assert_eq!(v["mode"], "pipeline");
+        assert_eq!(v["reviewed"], 0);
+        assert_eq!(v["review_warnings"], json!([]));
+        assert!(v["review_warnings"].is_array());
+    }
 }

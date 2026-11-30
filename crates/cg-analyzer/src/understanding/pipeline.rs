@@ -104,6 +104,8 @@ where
         mode: Mode::Pipeline,
         agent: None,
         warnings: Vec::new(),
+        reviewed: 0,
+        review_warnings: Vec::new(),
     })
 }
 

@@ -79,6 +79,7 @@ async fn generate_writes_draft_and_repeats_as_noop() {
         feature_name: "测试理解".into(),
         timeout: Duration::from_secs(10),
         mode: Mode::Pipeline,
+        review_cap: understanding::review::DEFAULT_CAP,
     };
     let root = dir.path().join("feature");
     std::fs::create_dir_all(&root).unwrap();
@@ -107,6 +108,18 @@ async fn generate_writes_draft_and_repeats_as_noop() {
         understanding::prompts::SPECS.len()
     );
     assert!(events.lock().unwrap().iter().any(|p| p.stage == "write"));
+    // Pipeline mode reviews nothing: no baseline, no review row, no review
+    // documents and none of the agent stages.
+    assert_eq!(result.reviewed, 0);
+    assert!(result.review_warnings.is_empty());
+    assert!(cg_db::baseline::ast_baseline(&db, repo.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert!(cg_db::reviews::review(&db, repo.id)
+        .await
+        .unwrap()
+        .is_none());
 
     let repo_id = cg_db::repos::feature_repo_id_of(&repo).unwrap();
     let files = cg_feature::ops::tree(&root, &repo_id, Some("测试理解")).unwrap();

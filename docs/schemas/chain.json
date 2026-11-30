@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "code-grapher/understanding/chain/1",
   "title": "ModuleChain",
-  "description": "One module's deterministic call-chain document (`<chain dir>/chain.json`). Produced only by `ensure_module_chain` (`chain::build` in crates/cg-analyzer/src/understanding/chain.rs), never by the LLM: the same indexed module always yields the same bytes (`serde_json::to_string_pretty`, struct field order). `validate::validate_chain` checks `schema` and the presence of `module`, `stats`, `layers`, `entry_points`, `flows`.",
+  "description": "One module's deterministic call-chain document (`<chain dir>/chain.json`). Produced only by `ensure_module_chain` (`chain::build` in crates/cg-analyzer/src/understanding/chain.rs), never by the LLM: the same indexed module always yields the same bytes (`serde_json::to_string_pretty`, struct field order). `validate::validate_chain` checks `schema` and the presence of `module`, `stats`, `layers`, `entry_points`, `flows`. Every flow carries `sources`, the share of its `count` per `EdgeSource` (`ast` | `llm` | `review`): the `complete` stage of an agent-mode run regenerates the `chain.json` of every reviewed module, so completion edges asserted by a review (`source=review`) show up as `sources.review` (docs/understanding.md, 审核阶段).",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "module", "stats", "layers", "entry_points", "flows", "external", "truncated"],
@@ -29,7 +29,7 @@
     "flows": {
       "type": "array",
       "maxItems": 50,
-      "description": "Call edges whose caller is a module symbol, aggregated per (from, to, kind) with a `count`; sorted by count desc, then from, then to; at most MAX_FLOWS = 50.",
+      "description": "Call edges whose caller is a module symbol, aggregated per (from, to, kind) with a `count` and the per-source split `sources`; sorted by count desc, then from, then to; at most MAX_FLOWS = 50.",
       "items": { "$ref": "#/$defs/flow" }
     },
     "external": {
@@ -85,12 +85,19 @@
     "flow": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["from", "to", "kind", "count"],
+      "required": ["from", "to", "kind", "count", "sources"],
       "properties": {
         "from": { "type": "string", "description": "Caller `qual_path`." },
         "to": { "type": "string", "description": "Callee `qual_path` when the callee is a symbol of the same module; otherwise `(external) <callee_name>` (other modules of the repository and unresolved edges alike)." },
         "kind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
-        "count": { "type": "integer", "minimum": 1, "description": "How many raw edges were aggregated into this flow." }
+        "count": { "type": "integer", "minimum": 1, "description": "How many raw edges were aggregated into this flow." },
+        "sources": {
+          "type": "object",
+          "minProperties": 1,
+          "description": "Edges per `EdgeSource` (`ChainFlow.sources`, `BTreeMap<String, i64>` so keys are sorted alphabetically). Required: `ChainFlow` derives `Deserialize` without a default, so a flow without `sources` fails to parse. The values sum to `count`; a source with zero edges is omitted.",
+          "propertyNames": { "enum": ["ast", "llm", "review"] },
+          "additionalProperties": { "type": "integer", "minimum": 1 }
+        }
       }
     }
   }

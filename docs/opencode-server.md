@@ -16,6 +16,7 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
    - `kind`（会话 lane）来自 `CG_LLM_SESSION_KIND`：`agent`（默认，未设置即 `agent`）| `operator`。fleet 控制面在字段缺省时默认 `operator`，而 `operator` 强制按执行分配 Linux 身份，非 root 节点直接拒绝：HTTP 400 `{"error":"execution preflight: operator linux identity is enforced but the node cannot provision accounts"}`；`agent` lane 走普通会话执行器（无 operator 前导），无需任何特殊配置
    - `agent`（会话主 agent）来自 `CG_LLM_AGENT`：`plan`（默认，未设置即 `plan`，只读，mutating operations are intercepted）| `act`（带工具）；两个环境变量留空则省略对应字段
    - 仓库理解 **agent 模式**的每份文档会话由客户端把 `agent` 固定为自定义 agent `cg-repo-understanding`（`OpencodeClient::with_agent`，覆盖 `CG_LLM_AGENT`），并在发送提示词前挂载 skill `repo-understanding`；`kind`/`model` 仍取自 `CG_LLM_SESSION_KIND`/`CG_LLM_MODEL`，见「Agent 与资源（已验证契约）」
+   - 仓库理解**评审阶段**的每个模块会话同样固定 `agent`，但用第二个自定义 agent `cg-repo-review`（发送提示词前挂载 skill `repo-understanding-review`），标题 `review:<module>`，**串行**执行，超时同为 `CG_DOC_TIMEOUT_SECS`；skill 挂载失败只记警告不中断。两个 agent 由每次生成任务的 `register` 阶段一起幂等注册（`agent::register_all`）
    - 旧版 `opencode serve` 忽略 `kind`/`agent`
    - 响应 `{"id":"agent-<ulid>","execution":{"id":..,"kind":"agent","node_id":..,"status":"running"}}`（旧版仅 `{"id"}`）
    - 503 `{"error":"no ready online node can accept this execution"}` 为瞬时错误（节点离线/尚未 ready），客户端会重试
@@ -30,12 +31,15 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
 - 会话有上下文累积，分析任务应一函数（或一小批）一会话，用完即删
 - 提示词会附带「不要调用任何工具」的指示（`plan` agent 仍保有只读 bash 工具）
 - 401 → {"error":"unauthorized: missing or invalid token","ok":false}
-- 自定义 agent（code-grapher 的 `cg-repo-understanding`）及其 prompts/skills/tools 资源、会话挂载 skill 的契约见下文「Agent 与资源（已验证契约）」
+- 自定义 agent（code-grapher 的 `cg-repo-understanding` 与 `cg-repo-review`）及其 prompts/skills/tools 资源、会话挂载 skill 的契约见下文「Agent 与资源（已验证契约）」
 
 ## Agent 与资源（已验证契约）
 
-opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源文件」。code-grapher 用它注册 `cg-repo-understanding`
-（`crates/cg-analyzer/src/understanding/agent.rs`，总览见 `docs/understanding.md`）。所有请求同样带 Bearer。
+opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源文件」。code-grapher 用它注册**两个**自定义 agent：
+`cg-repo-understanding`（production 角色，写文档，skill `repo-understanding`）与 `cg-repo-review`（review 角色，评审模块，skill `repo-understanding-review`）
+（`crates/cg-analyzer/src/understanding/agent.rs` + `agent/{bundle,review}.rs`：`specs()` = production → review；`register_all` 按序对每个 spec 执行
+`register_spec`（建 agent → 逐类别 GET/比对/PUT），返回每个 agent 的 `Registration{agent, created, resources, attempts}`；生成任务的 `register` 阶段与
+`cg agent-register` 都走它。总览见 `docs/understanding.md`）。所有请求同样带 Bearer。
 
 ### Agent 对象
 - `GET /api/agents` → `{agents:[{name, builtin, current:{memory, prompt, skills, tools}, description, harness, primary, references, updated_at}], ok}`
@@ -55,7 +59,9 @@ opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源�
 - `prompts`：文件必须恰好是 `soul.md`、`how.md`、`output.md`；全部为空 → 400 `Prompt requires at least one non-empty section`
 - `skills`：`<pkg>/SKILL.md`（可附 `references/` 等文件）；会话用 `POST /api/sessions/:id/skill {skill:"<pkg>"}` 按包名挂载
 - `tools`：只是一个带「可执行位」（mode `0o111`）开关的普通文件存储，文件**不会**变成可调用工具。code-grapher 仅在此放
-  `manifest.json` + `README.md` 作为网关参考文档；真正的工具走 HTTP 网关（`POST <cg-server>/api/tools/<name>`，见 `docs/api.md`）
+  `manifest.json` + `README.md` 作为网关参考文档；**`manifest.json` 按角色裁剪**（`tools::manifest_for(role)`，schema `code-grapher/understanding/tools/1`）：
+  `cg-repo-understanding` 得到 production 的 10 个工具，`cg-repo-review` 得到 review 的 8 个工具（`repo_overview`/`list_modules`/`list_symbols`/`call_chains`/`read_file`
+  + `read_ast_baseline`/`read_artifact`/`write_review_report`），`README.md` 说明「只有清单内的工具接受本 agent 的会话令牌」。真正的工具走 HTTP 网关（`POST <cg-server>/api/tools/<name>`，见 `docs/api.md`）
 
 ### tool_filter（工具过滤）
 - 内建 `plan` agent 的 `tool_filter` 为 `{Allow:[bash, task, question]}`
@@ -69,10 +75,15 @@ opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源�
 - `POST /api/sessions/:id/skill` body `{skill}` → `{ok:true, skill}`
 - `GET /api/sessions/:id/subagents` → `{tasks:[]}`
 - `DELETE /api/sessions/:id` 正常清理会话
+- 两个 agent 的本地镜像（Rust `include_str!` 嵌入，注册时上传）：`.opencode/agents/<agent>/{soul,how,output}.md` + `.opencode/skills/<skill>/SKILL.md` + `references/*.md`
+  （production：`tools.md`/`layout.md`/`chain.md`；review：`report.md`/`tools.md`）；`tools` 类别为运行时生成的 `manifest.json` + `README.md`
+- 离线查看 / 手动注册：`cg agent-register --print`（= `scripts/register-agent.sh --print`）输出 `{schema:"code-grapher/understanding/agents/1", agents:[{name, skill, role, prompts, skills, tools}]}`
+  （`deploy/opencode/agent.json` 即其快照）；不带 `--print` 时真实注册两枚 agent 并打印 `Registration` JSON 数组。脚本版缺 `OPENCODER_SERVER_URL` / `OPENCODER_API_KEY` → exit 77；
+  注册后 `GET /api/agents` 列表里缺任一 agent → exit 1（有 curl + jq 时才校验，否则跳过）。健康态下列表应同时含 `cg-repo-understanding` 与 `cg-repo-review`
 
 ### 局限（设计据此取舍）
 - 经 `/skill` 把 skill 注入会话上下文只在 HTTP 层得到确认（`ok:true`），模型是否据此改变行为未经端到端验证 ⇒ code-grapher 的任务提示词会重复关键规则（`how.md` + 每任务「约束」段）
-- agent 以 `oc-cg` 身份在 `/data2/cg-llm` 运行，**没有仓库文件权限** ⇒ 所有仓库事实都经网关获取（`repo_overview` / `list_*` / `read_file` 等）
+- agent 以 `oc-cg` 身份在 `/data2/cg-llm` 运行，**没有仓库文件权限** ⇒ 所有仓库事实都经网关获取（`repo_overview` / `list_*` / `read_file` 等；评审 agent 同理，经 `read_ast_baseline` / `read_artifact` 读基线与暂存文档、经 `write_review_report` 写报告）
 - 尚无原生 MCP 工具桥：manifest 标注 `transport: http`，工具调用即 HTTP 请求
 
 ## code-grapher 专用实例（opencoder fleet）

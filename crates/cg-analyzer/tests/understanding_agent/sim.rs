@@ -1,7 +1,9 @@
 //! Simulated `cg-repo-understanding` agent: parses the task prompt built by
 //! `tasks::build` and answers it through the real tool gateway (`dispatch`),
 //! the way the production agent does over HTTP (bash + curl + bearer token).
+//! Review prompts are handed to the simulated reviewer (`review_sim.rs`).
 
+use super::review_sim::{self, ReviewBehavior};
 use cg_analyzer::understanding::layout;
 use cg_analyzer::understanding::tasks;
 use cg_analyzer::understanding::tools::{
@@ -12,7 +14,7 @@ use libsql::Connection;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// How the simulated agent answers the six task prompts.
+/// How the simulated agent answers the six document task prompts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Behavior {
     /// Writes every document; after the last one it creates the missing
@@ -39,7 +41,8 @@ pub struct SimEnv {
     pub scope: ToolScope,
 }
 
-/// Header of a task prompt (`TASK:` … `REPO:`), its title and module list.
+/// Header of a task prompt (`TASK:` … `REPO:`, plus `MODULE:` of review
+/// prompts), its title and the rows of its list sections.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct TaskHeader {
     pub task: String,
@@ -48,9 +51,20 @@ pub struct TaskHeader {
     pub tools: String,
     pub token: String,
     pub repo: String,
+    /// `MODULE:` — only review prompts carry it.
+    pub module: Option<String>,
     pub title: String,
     /// `- <module> → <doc path>` rows of `## 模块清单`.
     pub modules: Vec<(String, String)>,
+    /// `- <path>` rows of `## 待评审文档` (review prompts).
+    pub docs: Vec<String>,
+}
+
+impl TaskHeader {
+    /// A review prompt (`TASK: review`, see `review::prompt::TASK_ID`).
+    pub fn is_review(&self) -> bool {
+        self.task == cg_analyzer::understanding::review::prompt::TASK_ID
+    }
 }
 
 /// What the simulated agent did with one prompt.
@@ -63,8 +77,8 @@ pub struct SimStep {
     pub finalize: Option<Result<Value, String>>,
 }
 
-/// Extract the header lines, the `# <title>` line and the module list; the
-/// brief and the facts/constraints sections are prose and stay unread.
+/// Extract the header lines, the `# <title>` line and the list rows; the
+/// brief and the facts/constraints/baseline sections are prose and stay unread.
 pub fn parse_header(prompt: &str) -> TaskHeader {
     let mut header = TaskHeader::default();
     let mut section: Option<&str> = None;
@@ -77,12 +91,18 @@ pub fn parse_header(prompt: &str) -> TaskHeader {
             header.title = title.trim().to_string();
             continue;
         }
-        if section == Some("模块清单") {
-            if let Some((module, doc)) = line.strip_prefix("- ").and_then(|l| l.split_once(" → "))
-            {
-                header
-                    .modules
-                    .push((module.trim().to_string(), doc.trim().to_string()));
+        if let Some(row) = line.strip_prefix("- ") {
+            let row = row.trim();
+            match section {
+                Some("模块清单") => {
+                    if let Some((module, doc)) = row.split_once(" → ") {
+                        header
+                            .modules
+                            .push((module.trim().to_string(), doc.trim().to_string()));
+                    }
+                }
+                Some("待评审文档") => header.docs.push(row.to_string()),
+                _ => {}
             }
             continue;
         }
@@ -98,6 +118,7 @@ pub fn parse_header(prompt: &str) -> TaskHeader {
                 "TOOLS" => header.tools = value.to_string(),
                 "TOKEN" => header.token = value.to_string(),
                 "REPO" => header.repo = value.to_string(),
+                "MODULE" => header.module = Some(value.to_string()),
                 _ => {}
             }
         }
@@ -106,9 +127,18 @@ pub fn parse_header(prompt: &str) -> TaskHeader {
 }
 
 /// Answer one task prompt: run the tools against the session staging area and
-/// produce the closing status line.
-pub async fn run_task(env: &SimEnv, behavior: Behavior, prompt: &str) -> SimStep {
+/// produce the closing status line. Review prompts go to the simulated
+/// reviewer (`review_sim`, review role), everything else to the document agent.
+pub async fn run_task(
+    env: &SimEnv,
+    behavior: Behavior,
+    review: ReviewBehavior,
+    prompt: &str,
+) -> SimStep {
     let header = parse_header(prompt);
+    if header.is_review() {
+        return review_sim::run(env, review, &header).await;
+    }
     let ctx = ToolContext {
         conn: &env.conn,
         repo: &env.repo,
@@ -190,7 +220,11 @@ async fn finalize(ctx: &ToolContext<'_>) -> Result<Value, String> {
 }
 
 /// One gateway invocation through the production router.
-async fn call(ctx: &ToolContext<'_>, name: &str, args: Value) -> Result<Value, ToolError> {
+pub(super) async fn call(
+    ctx: &ToolContext<'_>,
+    name: &str,
+    args: Value,
+) -> Result<Value, ToolError> {
     tools::dispatch(
         ctx,
         &ToolRequest {
@@ -226,6 +260,10 @@ fn module_index(header: &TaskHeader) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cg_analyzer::understanding::baseline::{BaselineEdge, BaselineModule};
+    use cg_analyzer::understanding::review::prompt::{
+        build as build_review, ReviewTask, TASK_ID as REVIEW_TASK,
+    };
 
     #[test]
     fn header_parser_reads_lines_title_and_module_list() {
@@ -252,6 +290,64 @@ TOKEN: t0k\nREPO: demo\n\n# 模块说明\n\n写文档。\n\n## 可用事实\n- `
         assert_eq!(
             parse_header("TASK: overview\nPATH: overview.md\n").modules,
             Vec::new()
+        );
+        assert!(!h.is_review() && h.module.is_none() && h.docs.is_empty());
+    }
+
+    #[test]
+    fn header_parser_reads_review_prompts_and_ignores_baseline_rows() {
+        let mut baseline = BaselineModule {
+            module: "src".into(),
+            files: 1,
+            loc: 2,
+            symbols: 3,
+            edges: 1,
+            entry_points: 2,
+            external_calls: 1,
+            layers: Vec::new(),
+            flows: Vec::new(),
+            external: vec!["Config".into()],
+            truncated: false,
+            dynamic_edge_total: 1,
+            dynamic_edges: Vec::new(),
+        };
+        baseline.dynamic_edges.push(BaselineEdge {
+            from: "run".into(),
+            from_file: Some("src/lib.rs".into()),
+            to: "(external) visit".into(),
+            callee_name: "visit".into(),
+            kind: "callback".into(),
+            source: "llm".into(),
+            line: Some(2),
+            confidence: 0.8,
+        });
+        let docs = vec![
+            "modules/src/index.md".to_string(),
+            "modules/src/chain.json".to_string(),
+        ];
+        let prompt = build_review(&ReviewTask {
+            module: "src",
+            path: "review/src.json",
+            feature: "f",
+            base_url: "http://x/",
+            token: "review-token",
+            repo_name: "demo",
+            docs: &docs,
+            baseline: &baseline,
+        });
+        let h = parse_header(&prompt);
+        assert!(h.is_review());
+        assert_eq!(h.task, REVIEW_TASK);
+        assert_eq!(h.path, "review/src.json");
+        assert_eq!(h.module.as_deref(), Some("src"));
+        assert_eq!(h.token, "review-token");
+        assert_eq!(h.repo, "demo");
+        assert_eq!(h.title, "评审模块 src");
+        assert_eq!(h.docs, docs);
+        assert!(
+            h.modules.is_empty(),
+            "baseline flow rows are not module rows: {:?}",
+            h.modules
         );
     }
 }

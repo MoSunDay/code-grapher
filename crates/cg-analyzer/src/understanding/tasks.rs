@@ -65,7 +65,7 @@ pub const TASKS: &[Task] = &[
         path: "call-graph.md",
         title: "调用关系与关键链路",
         brief: "从入口函数出发整理关键调用链、跨模块边界与回调/动态分发点。每条链路都引用模块目录下 `chain.json` 的\
-`flows`（`{entry, steps, depth}`）与 `entry_points`，不要手写链路数据；单个符号的边可用 `call_chains` 补充。",
+`flows`（`{from, to, kind, count, sources}`）与 `entry_points`，不要手写链路数据；单个符号的边可用 `call_chains` 补充。",
         tools: &["list_modules", "call_chains", "list_symbols", W, S],
         fallback: &prompts::SPECS[4],
     },
@@ -223,6 +223,7 @@ mod tests {
             base_url: "http://127.0.0.1:7800/".into(),
             session: "s1".into(),
             token: "tok".into(),
+            review_token: None,
         };
         let modules = vec![("m".to_string(), "modules/m/index.md".to_string())];
         let ctx = TaskContext {

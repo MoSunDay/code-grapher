@@ -1,14 +1,14 @@
 import { Tag } from 'antd'
 import type { ReactNode } from 'react'
 import type { EdgeSource } from '../api/types'
-import { EDGE_SOURCE_META, KIND_TAG_COLORS } from '../theme'
+import { KIND_TAG_COLORS, edgeSourceMeta } from '../theme'
 
 export function KindTag({ kind }: { kind: string }): ReactNode {
   return <Tag color={KIND_TAG_COLORS[kind]}>{kind}</Tag>
 }
 
 export function SourceBadge({ source }: { source: EdgeSource }): ReactNode {
-  const meta = EDGE_SOURCE_META[source] ?? { label: source, tagColor: 'default', line: '#8c8c8c' }
+  const meta = edgeSourceMeta(source)
   return <Tag color={meta.tagColor}>{meta.label}</Tag>
 }
 

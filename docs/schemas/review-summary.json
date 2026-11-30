@@ -1,0 +1,226 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "code-grapher/understanding/review/1",
+  "title": "ReviewSummary",
+  "description": "Aggregate of every module report of one understanding run (`ReviewSummary` in crates/cg-analyzer/src/understanding/review/report.rs, `SUMMARY_SCHEMA`), written by the `complete` stage to `docs/<feature>/review.json` and stored verbatim in `repo_reviews.report_json` (`GET /api/features/{repo_id}/review` returns it as the string `review.report_json`). Per-module documents: docs/schemas/review-report.json. `modules` is sorted by `(module, report)` so the same review outcome serialises to the same bytes (an unchanged draft stays a NOOP); `counts` are the columns of the `repo_reviews` row (`edges` = `edges_added`, the number of completion edges actually inserted, not the number asserted). The sibling `review/index.md` is a markdown table with the same rows (`| 模块 | 报告 | 结论 | 关系 (c/i/u) | 动态事实 | 补全边 | 缺失 |`, one row per module, the relation cell being `modules[].relations` as `confirmed/incorrect/unverified`, cells escape `|` and line breaks, the first `missing` entry clamped to 80 chars).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "modules",
+    "counts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "code-grapher/understanding/review/1"
+    },
+    "modules": {
+      "type": "array",
+      "description": "One entry per report in `review/*.json` that parsed (placeholders included), sorted by `(module, report)`.",
+      "items": {
+        "$ref": "#/$defs/module"
+      }
+    },
+    "counts": {
+      "$ref": "#/$defs/counts"
+    }
+  },
+  "$defs": {
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "report",
+        "verdict",
+        "relations",
+        "dynamic_facts",
+        "edges",
+        "missing"
+      ],
+      "properties": {
+        "module": {
+          "type": "string",
+          "description": "`module` of the report."
+        },
+        "report": {
+          "type": "string",
+          "pattern": "^review/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.json$",
+          "description": "Report path relative to `docs/<feature>/`; the slug is derived from the module name (`/` → `-`, a literal `-` doubled, e.g. `crates/cg-core` → `review/crates-cg--core.json`; otherwise `u` + 16 hex chars)."
+        },
+        "verdict": {
+          "enum": [
+            "confirmed",
+            "incorrect",
+            "unverified"
+          ]
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "confirmed",
+            "incorrect",
+            "unverified"
+          ],
+          "description": "Verdicts over the relations the report checked (`verdicts[]` of docs/schemas/review-report.json).",
+          "properties": {
+            "confirmed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "incorrect": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unverified": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "dynamic_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "`dynamic_facts.length` of the report."
+        },
+        "edges": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "`edges.length` of the report — asserted edges, only the evidenced ones with a known caller reach the graph."
+        },
+        "summary": {
+          "type": "string",
+          "description": "`summary` of the report; omitted when the report has none."
+        },
+        "missing": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "`missing` of the report (placeholder: the failure reason)."
+        }
+      }
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modules",
+        "confirmed",
+        "incorrect",
+        "unverified",
+        "relations",
+        "dynamic_facts",
+        "edges"
+      ],
+      "properties": {
+        "modules": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "= `modules.length` (= `repo_reviews.modules_reviewed`, = `DocResult.reviewed`)."
+        },
+        "confirmed": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Entries with verdict `confirmed`."
+        },
+        "incorrect": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unverified": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Includes every placeholder of a failed review session."
+        },
+        "relations": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "confirmed",
+            "incorrect",
+            "unverified"
+          ],
+          "description": "Sum of every report's per-relation verdicts.",
+          "properties": {
+            "confirmed": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "incorrect": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "unverified": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "dynamic_facts": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Sum of `modules[].dynamic_facts` (= rows persisted with source `review`)."
+        },
+        "edges": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Completion edges inserted into `call_edges` (`repo_reviews.edges_added`); ≤ sum of `modules[].edges`."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schema": "code-grapher/understanding/review/1",
+      "modules": [
+        {
+          "module": "crates/cg-core",
+          "report": "review/crates-cg--core.json",
+          "verdict": "incorrect",
+          "dynamic_facts": 1,
+          "edges": 2,
+          "summary": "one flow contradicted",
+          "missing": [
+            "docs for web/src"
+          ],
+          "relations": {
+            "confirmed": 1,
+            "incorrect": 1,
+            "unverified": 0
+          }
+        },
+        {
+          "module": "web/src",
+          "report": "review/web-src.json",
+          "verdict": "unverified",
+          "dynamic_facts": 0,
+          "edges": 0,
+          "summary": "评审会话未完成，模块文档尚未核验",
+          "missing": [
+            "blocked: no ready online node can accept this execution"
+          ],
+          "relations": {
+            "confirmed": 0,
+            "incorrect": 0,
+            "unverified": 0
+          }
+        }
+      ],
+      "counts": {
+        "modules": 2,
+        "confirmed": 0,
+        "incorrect": 1,
+        "unverified": 1,
+        "dynamic_facts": 1,
+        "edges": 1,
+        "relations": {
+          "confirmed": 1,
+          "incorrect": 1,
+          "unverified": 0
+        }
+      }
+    }
+  ]
+}

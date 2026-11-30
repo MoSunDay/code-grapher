@@ -19,12 +19,13 @@ function asStrOrNull(v: unknown): string | null {
   return typeof v === 'string' ? v : null
 }
 
-/** 字符串数组字段（doc_done.warnings）：非数组视为 []，非字符串元素丢弃 */
+/** 字符串数组字段（doc_done.warnings / review_warnings）：非数组视为 []，非字符串元素丢弃 */
 function asStrArray(v: unknown): string[] {
   if (!Array.isArray(v)) return []
   return v.filter((x): x is string => typeof x === 'string')
 }
 
+/** 与 api/types.ts DocStage 逐项同步；新增 stage 时两处一起改 */
 function isDocStage(v: unknown): v is DocStage {
   return (
     v === 'queued' ||
@@ -32,7 +33,10 @@ function isDocStage(v: unknown): v is DocStage {
     v === 'prepare' ||
     v === 'digest' ||
     v === 'generate' ||
-    v === 'write'
+    v === 'write' ||
+    v === 'ast' ||
+    v === 'review' ||
+    v === 'complete'
   )
 }
 
@@ -177,6 +181,9 @@ export function parseWsEvent(raw: unknown): WsEvent | null {
         mode: raw.mode === 'agent' ? 'agent' : 'pipeline',
         agent: asStrOrNull(raw.agent),
         warnings: asStrArray(raw.warnings),
+        // 旧服务端不发评审字段：等价于没有评审（0 个模块 / 无警告）
+        reviewed: asNum(raw.reviewed) ?? 0,
+        review_warnings: asStrArray(raw.review_warnings),
       }
     }
     case 'doc_failed': {

@@ -53,8 +53,9 @@ enum Cmd {
     Watch,
     /// Generate repository-understanding documents into the feature MR draft.
     Understand,
-    /// Register the repo-understanding agent + skill on the opencoder control
-    /// plane (idempotent: only changed resources are re-uploaded). Needs just
+    /// Register both repo-understanding agents (`cg-repo-understanding` +
+    /// `cg-repo-review`) and their skills on the opencoder control plane
+    /// (idempotent: only changed resources are re-uploaded). Needs just
     /// `OPENCODER_SERVER_URL` / `OPENCODER_API_KEY`; works with or without
     /// `--server` and never opens the database.
     AgentRegister {
@@ -144,8 +145,11 @@ async fn dispatch(cli: Cli, db_path: std::path::PathBuf) -> Result<()> {
     local_dispatch(conn, cli.db, cli.repo.as_deref(), cli.cmd).await
 }
 
-/// `agent-register`: `--print` dumps the bundle, otherwise registers it on the
-/// control plane and prints the `Registration` summary as JSON.
+/// `agent-register`: `--print` dumps every agent's bundle, otherwise
+/// registers all of them (`register_all`: production + reviewer) on the
+/// control plane and prints one `Registration` summary per agent as a JSON
+/// array. Runs before any dispatch, so local and `--server` modes alike
+/// register both agents.
 async fn agent_register(print: bool) -> Result<()> {
     if print {
         return print_json(cg_analyzer::understanding::agent::bundle_json());
@@ -157,7 +161,7 @@ async fn agent_register(print: bool) -> Result<()> {
     }
     let client = cg_analyzer::OpencodeClient::from_env();
     print_json(serde_json::to_value(
-        cg_analyzer::understanding::agent::register(&client).await?,
+        cg_analyzer::understanding::agent::register_all(&client).await?,
     )?)
 }
 

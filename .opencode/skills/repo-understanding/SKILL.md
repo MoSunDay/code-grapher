@@ -22,13 +22,18 @@ every write lands in the session staging area.
 | `write_artifact` | `path`, `content` | writes one artifact (`.md` ≤400 lines) |
 | `split_markdown` | `path`, `content` | splits at H2/H3/paragraph into `<name>-N.md` |
 | `ensure_index_md` | `dir?`, `entries?` | creates a missing `index.md` |
-| `finalize_artifacts` | – | validates the tree and mirrors it to the MR draft |
+| `finalize_artifacts` | – | **orchestrator-only, never call it**: the orchestrator runs it once after all six document sessions to validate the tree and mirror it to the MR draft |
 
 Errors: `{error, code, hint}` with codes `bad_request | not_found | forbidden |
 too_large | invalid_tree | internal`.
 
-## Layout rules (enforced by `finalize_artifacts`)
+## Layout rules (checked by the orchestrator's `finalize_artifacts`)
 
+- `finalize_artifacts` is reserved for the orchestrator: it runs once after all
+  six document sessions. A document session never calls it — the other
+  required documents belong to other sessions and are still missing, so a
+  mid-run call can only fail with `invalid_tree`. Write your `PATH` document
+  (plus the `index.md` / `chain.json` the task asks for) and reply `DONE`.
 - Required: `overview.md`, `architecture.md`, `modules/index.md`,
   `symbols.md`, `call-graph.md`, `glossary.md`, plus a root `index.md`.
 - Every directory needs an `index.md` listing at most 10 objects

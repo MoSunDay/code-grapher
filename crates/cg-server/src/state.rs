@@ -93,7 +93,8 @@ pub struct AppState {
     /// Last generated content fingerprint per DB repo id (periodic refresh).
     pub doc_fingerprints: std::sync::Arc<Mutex<std::collections::HashMap<i64, String>>>,
     /// Session tokens accepted by the tool gateway (`POST /api/tools/{name}`);
-    /// one per running understanding job, revoked when the job ends.
+    /// two per running understanding job (production + review role of one
+    /// session), both revoked when the job ends.
     pub tool_tokens: cg_analyzer::understanding::tools::TokenStore,
 }
 

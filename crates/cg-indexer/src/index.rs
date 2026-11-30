@@ -376,6 +376,7 @@ async fn persist_file(
                 confidence: c.confidence,
                 evidence: c.evidence.clone(),
                 task_id: None,
+                line: Some(c.line),
             })
         })
         .collect();

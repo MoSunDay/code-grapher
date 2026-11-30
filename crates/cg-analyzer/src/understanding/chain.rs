@@ -3,8 +3,9 @@
 //! The chain artifact is never authored by the LLM: `cg-analyzer` builds it
 //! from indexed facts so regeneration is byte-stable and reviewable.
 
-use cg_core::{EdgeRow, FileRow, SymbolKind, SymbolRow};
-use serde::Serialize;
+use crate::understanding::layout;
+use cg_core::{EdgeKind, EdgeRow, EdgeSource, FileRow, SymbolKind, SymbolRow};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Artifact schema identifier (see `docs/schemas/chain.json`).
@@ -18,7 +19,7 @@ pub const MAX_EXTERNAL: usize = 20;
 /// Maximum number of layers (first path segment below the module root).
 pub const MAX_LAYERS: usize = 8;
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChainStats {
     pub files: i64,
     pub loc: i64,
@@ -28,7 +29,7 @@ pub struct ChainStats {
     pub external_calls: i64,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChainNode {
     pub name: String,
     pub qual_path: String,
@@ -37,15 +38,23 @@ pub struct ChainNode {
     pub kind: String,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// One aggregated call flow: caller -> callee of one edge kind.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChainFlow {
     pub from: String,
     pub to: String,
     pub kind: String,
+    /// Number of edges aggregated into this flow.
     pub count: i64,
+    /// Edges per `EdgeSource` (`ast` | `llm` | `review`); the values sum
+    /// to `count`. Tells a reviewer which part of the flow is machine-made.
+    pub sources: BTreeMap<String, i64>,
 }
 
-#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+/// `flows` accumulator: edge count plus the share of each `EdgeSource`.
+type FlowCounts = (i64, BTreeMap<String, i64>);
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChainLayer {
     pub name: String,
     pub files: i64,
@@ -81,6 +90,59 @@ pub struct ModuleFacts {
     pub files: Vec<FileRow>,
     pub symbols: Vec<SymbolRow>,
     pub edges: Vec<EdgeRow>,
+}
+
+/// Indexed facts of a whole repository, loaded once and shared by every
+/// module build (`tools::graph::repo_facts` is the loader).
+#[derive(Debug, Clone, Default)]
+pub struct RepoFacts {
+    pub files: Vec<FileRow>,
+    pub symbols: Vec<SymbolRow>,
+    pub edges: Vec<EdgeRow>,
+}
+
+/// Select the facts of one module from the repository facts (pure).
+///
+/// Files belong to the module by `layout::module_of(path)`; symbols by the
+/// module of their file; edges by having a caller among those symbols.
+pub fn module_facts(module: &str, facts: &RepoFacts) -> ModuleFacts {
+    let files: Vec<FileRow> = facts
+        .files
+        .iter()
+        .filter(|f| layout::module_of(&f.path) == module)
+        .cloned()
+        .collect();
+    let symbols: Vec<SymbolRow> = facts
+        .symbols
+        .iter()
+        .filter(|s| {
+            s.file_path
+                .as_deref()
+                .map(|p| layout::module_of(p) == module)
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    let ids: BTreeSet<i64> = symbols.iter().map(|s| s.id).collect();
+    let edges: Vec<EdgeRow> = facts
+        .edges
+        .iter()
+        .filter(|e| ids.contains(&e.caller_id))
+        .cloned()
+        .collect();
+    ModuleFacts {
+        module: module.to_string(),
+        files,
+        symbols,
+        edges,
+    }
+}
+
+/// True for edges the AST parser cannot produce on its own: a dynamic edge
+/// kind (method dispatch, callback, fn pointer, macro) or any edge asserted
+/// by the LLM / review instead of the parser.
+pub fn is_dynamic(edge: &EdgeRow) -> bool {
+    edge.kind != EdgeKind::DirectFn || edge.source != EdgeSource::Ast
 }
 
 /// Build the deterministic chain document for `facts`.
@@ -209,7 +271,8 @@ fn external_callees(facts: &ModuleFacts, in_module: &BTreeSet<i64>) -> BTreeSet<
 fn flows(facts: &ModuleFacts) -> Vec<ChainFlow> {
     let callers: BTreeMap<i64, &SymbolRow> = facts.symbols.iter().map(|s| (s.id, s)).collect();
     let callees: BTreeMap<i64, &SymbolRow> = facts.symbols.iter().map(|s| (s.id, s)).collect();
-    let mut counts: BTreeMap<(String, String, String), i64> = BTreeMap::new();
+    // (from, to, kind) -> (edge count, count per source)
+    let mut counts: BTreeMap<(String, String, String), FlowCounts> = BTreeMap::new();
     for e in &facts.edges {
         let Some(caller) = callers.get(&e.caller_id) else {
             continue;
@@ -218,17 +281,20 @@ fn flows(facts: &ModuleFacts) -> Vec<ChainFlow> {
             Some(callee) => callee.qual_path.clone(),
             None => format!("(external) {}", e.callee_name),
         };
-        *counts
+        let entry = counts
             .entry((caller.qual_path.clone(), to, e.kind.as_str().to_string()))
-            .or_insert(0) += 1;
+            .or_insert_with(|| (0, BTreeMap::new()));
+        entry.0 += 1;
+        *entry.1.entry(e.source.as_str().to_string()).or_insert(0) += 1;
     }
     let mut rows: Vec<ChainFlow> = counts
         .into_iter()
-        .map(|((from, to, kind), count)| ChainFlow {
+        .map(|((from, to, kind), (count, sources))| ChainFlow {
             from,
             to,
             kind,
             count,
+            sources,
         })
         .collect();
     rows.sort_by(|a, b| {
@@ -240,3 +306,7 @@ fn flows(facts: &ModuleFacts) -> Vec<ChainFlow> {
     rows.truncate(MAX_FLOWS);
     rows
 }
+
+#[cfg(test)]
+#[path = "chain_tests.rs"]
+mod tests;

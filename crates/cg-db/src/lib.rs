@@ -1,9 +1,11 @@
 //! cg-db: libsql/Turso storage layer.
 //! Pure functions over `libsql::Connection`; migrations embedded from `migrations/`.
 
+pub mod baseline;
 pub mod edges;
 pub mod files;
 pub mod repos;
+pub mod reviews;
 pub mod runs;
 pub mod symbols;
 pub mod tasks;
@@ -20,6 +22,10 @@ const MIGRATIONS: &[(&str, &str)] = &[
     (
         "0002_repo_status",
         include_str!("../../../migrations/0002_repo_status.sql"),
+    ),
+    (
+        "0003_understanding_review",
+        include_str!("../../../migrations/0003_understanding_review.sql"),
     ),
 ];
 

@@ -1,7 +1,7 @@
 import { Divider } from 'antd'
 import type { ReactNode } from 'react'
-import type { EdgeSource, RepoStatsPayload } from '../../api/types'
-import { EDGE_SOURCE_META, KIND_NODE_COLORS } from '../../theme'
+import type { RepoStatsPayload } from '../../api/types'
+import { KIND_NODE_COLORS, edgeSourceMeta } from '../../theme'
 
 interface Props {
   stats: RepoStatsPayload | undefined
@@ -38,9 +38,8 @@ function BarRow({
 export function DistributionCards({ stats }: Props): ReactNode {
   const kindEntries = Object.entries(stats?.symbols_by_kind ?? {}).sort((a, b) => b[1] - a[1])
   const kindMax = kindEntries[0]?.[1] ?? 0
-  const sourceEntries = Object.entries(stats?.edges_by_source ?? {}) as Array<
-    [EdgeSource, number]
-  >
+  // 后端按 GROUP BY 键名返回（非计数降序）：显式按计数排序，使首项即最大值、条形长度正确
+  const sourceEntries = Object.entries(stats?.edges_by_source ?? {}).sort((a, b) => b[1] - a[1])
   const sourceMax = sourceEntries[0]?.[1] ?? 0
   const edgeKindEntries = Object.entries(stats?.edges_by_kind ?? {}).sort((a, b) => b[1] - a[1])
   const edgeKindMax = edgeKindEntries[0]?.[1] ?? 0
@@ -61,15 +60,18 @@ export function DistributionCards({ stats }: Props): ReactNode {
       </section>
       <section className="flat-panel">
         <div className="flat-panel-title">调用边分布（edges_by_source / kind）</div>
-        {sourceEntries.map(([source, count]) => (
-          <BarRow
-            key={source}
-            label={EDGE_SOURCE_META[source]?.label ?? source}
-            count={count}
-            max={sourceMax}
-            color={EDGE_SOURCE_META[source]?.line ?? '#8b949e'}
-          />
-        ))}
+        {sourceEntries.map(([source, count]) => {
+          const meta = edgeSourceMeta(source)
+          return (
+            <BarRow
+              key={source}
+              label={meta.label}
+              count={count}
+              max={sourceMax}
+              color={meta.line}
+            />
+          )
+        })}
         {edgeKindEntries.length > 0 && <Divider style={{ margin: '10px 0 8px' }} />}
         {edgeKindEntries.map(([kind, count]) => (
           <BarRow key={kind} label={kind} count={count} max={edgeKindMax} color="#b1bac4" />

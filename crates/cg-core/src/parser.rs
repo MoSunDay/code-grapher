@@ -4,7 +4,18 @@
 use crate::lang::Lang;
 use crate::model::{EdgeKind, EdgeSource, ParsedCall, ParsedSymbol, SymbolKind};
 use anyhow::{anyhow, Result};
+use std::collections::HashSet;
 use tree_sitter::{Node, Parser};
+
+/// Longest `receiver: ...` evidence string (receiver text included).
+const MAX_RECEIVER_EVIDENCE_CHARS: usize = 160;
+const RECEIVER_EVIDENCE_PREFIX: &str = "receiver: ";
+/// Direct callees recorded per call site (across its closure arguments); keeps
+/// pathological closures from producing unbounded callback evidence.
+const MAX_CLOSURE_CALLBACK_CALLEES: usize = 8;
+/// A closure body visibly invokes the callee; the uncertainty is only whether
+/// the closure runs, so this ranks above bare identifier arguments (0.4).
+const CLOSURE_CALLBACK_CONFIDENCE: f64 = 0.65;
 
 /// Full parse result for one source file.
 #[derive(Debug, Default, Clone)]
@@ -64,6 +75,8 @@ struct Walk {
     current_qual: Option<String>,
     /// Qual path of the innermost function-like symbol (call attribution).
     current_fn: Option<String>,
+    /// `(caller, callee)` keys already emitted as closure callback edges.
+    closure_callbacks: HashSet<String>,
     in_impl: bool,
     in_trait: bool,
 }
@@ -304,40 +317,39 @@ fn record_call(node: Node, src: &str, w: &mut Walk) {
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
-    let (callee_name, kind) = match func.kind() {
-        "identifier" => (text(func, src).to_string(), EdgeKind::DirectFn),
+    let (callee_name, kind, evidence) = match func.kind() {
+        "identifier" => (text(func, src).to_string(), EdgeKind::DirectFn, None),
         "scoped_identifier" | "scoped_type_identifier" => {
-            (text(func, src).to_string(), EdgeKind::DirectFn)
+            (text(func, src).to_string(), EdgeKind::DirectFn, None)
         }
         "field_expression" => {
             let m = func
                 .child_by_field_name("field")
                 .map(|f| text(f, src).to_string())
                 .unwrap_or_default();
-            (m, EdgeKind::DynamicMethod)
+            (m, EdgeKind::DynamicMethod, receiver_evidence(func, src))
         }
         "generic_function" => {
-            // `foo::<T>()` / `Vec::<u8>::new()` shapes
+            // `foo::<T>()` / `Vec::<u8>::new()` / `receiver.method::<T>()` shapes
             let inner = func.named_child(0).unwrap_or(func);
-            let (name, kind) = match inner.kind() {
-                "identifier" => (text(inner, src).to_string(), EdgeKind::DirectFn),
+            match inner.kind() {
+                "identifier" => (text(inner, src).to_string(), EdgeKind::DirectFn, None),
                 "field_expression" => (
                     inner
                         .child_by_field_name("field")
                         .map(|f| text(f, src).to_string())
                         .unwrap_or_default(),
                     EdgeKind::DynamicMethod,
+                    receiver_evidence(inner, src),
                 ),
-                _ => (text(inner, src).to_string(), EdgeKind::DirectFn),
-            };
-            push_call(w, &caller_qual, name, kind, node);
-            record_callback_args(node, src, w);
-            return;
+                _ => (text(inner, src).to_string(), EdgeKind::DirectFn, None),
+            }
         }
         _ => return,
     };
-    push_call(w, &caller_qual, callee_name, kind, node);
+    push_call(w, &caller_qual, callee_name, kind, node, evidence);
     record_callback_args(node, src, w);
+    record_closure_callbacks(node, src, w);
 }
 
 fn record_macro_call(node: Node, src: &str, w: &mut Walk) {
@@ -362,7 +374,14 @@ fn record_macro_call(node: Node, src: &str, w: &mut Walk) {
     });
 }
 
-fn push_call(w: &mut Walk, caller_qual: &str, callee_name: String, kind: EdgeKind, node: Node) {
+fn push_call(
+    w: &mut Walk,
+    caller_qual: &str,
+    callee_name: String,
+    kind: EdgeKind,
+    node: Node,
+    evidence: Option<String>,
+) {
     if callee_name.is_empty() {
         return;
     }
@@ -373,8 +392,126 @@ fn push_call(w: &mut Walk, caller_qual: &str, callee_name: String, kind: EdgeKin
         line: line_of(node),
         source: EdgeSource::Ast,
         confidence: 1.0,
-        evidence: None,
+        evidence,
     });
+}
+
+/// Statically named callee of a call expression's `function` field, or `None`
+/// for method calls and other non-nameable callees.
+fn direct_callee_name(func: Node, src: &str) -> Option<String> {
+    match func.kind() {
+        "identifier" | "scoped_identifier" | "scoped_type_identifier" => {
+            let name = text(func, src).trim();
+            (!name.is_empty()).then(|| name.to_string())
+        }
+        "generic_function" => direct_callee_name(func.named_child(0)?, src),
+        _ => None,
+    }
+}
+
+/// `receiver: <expr>` evidence for a dynamic method call. Whitespace runs are
+/// collapsed and the whole evidence string is capped at
+/// `MAX_RECEIVER_EVIDENCE_CHARS` (with an ellipsis when cut).
+fn receiver_evidence(field: Node, src: &str) -> Option<String> {
+    let receiver = field.child_by_field_name("value")?;
+    let budget = MAX_RECEIVER_EVIDENCE_CHARS - RECEIVER_EVIDENCE_PREFIX.len();
+    let concise = concise_text(receiver, src, budget);
+    (!concise.is_empty()).then(|| format!("{RECEIVER_EVIDENCE_PREFIX}{concise}"))
+}
+
+/// Collapse whitespace runs and cap to `max_chars`, appending `...` when cut.
+fn concise_text(node: Node, src: &str, max_chars: usize) -> String {
+    let collapsed = text(node, src)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    if collapsed.chars().count() <= max_chars {
+        return collapsed;
+    }
+    let mut cut: String = collapsed
+        .chars()
+        .take(max_chars.saturating_sub(3))
+        .collect();
+    cut.push_str("...");
+    cut
+}
+
+/// Closures passed directly as call arguments: attribute the direct calls in
+/// their bodies to the enclosing function as callback edges. The closure
+/// symbol still receives its own direct edges from the regular walk.
+fn record_closure_callbacks(node: Node, src: &str, w: &mut Walk) {
+    let Some(caller_qual) = w.current_fn.clone() else {
+        return;
+    };
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut callees: Vec<(String, i64)> = Vec::new();
+    for arg in args.named_children(&mut args.walk()) {
+        if let Some(closure) = closure_argument(arg) {
+            collect_closure_direct_calls(closure, src, &mut callees);
+        }
+    }
+    for (name, line) in callees {
+        if !w
+            .closure_callbacks
+            .insert(format!("{caller_qual}\u{0}{name}"))
+        {
+            continue;
+        }
+        w.calls.push(ParsedCall {
+            caller_qual: caller_qual.clone(),
+            callee_name: name.clone(),
+            kind: EdgeKind::Callback,
+            line,
+            source: EdgeSource::Ast,
+            confidence: CLOSURE_CALLBACK_CONFIDENCE,
+            evidence: Some(format!("closure passed as call argument; calls {name}")),
+        });
+    }
+}
+
+/// Unwrap `|| ..`, `&|| ..`, `&mut || ..` and `(|| ..)` argument shapes
+/// (including nested combinations of those wrappers).
+fn closure_argument(arg: Node) -> Option<Node> {
+    match arg.kind() {
+        "closure_expression" => Some(arg),
+        "reference_expression" | "parenthesized_expression" => arg
+            .named_children(&mut arg.walk())
+            .find_map(closure_argument),
+        _ => None,
+    }
+}
+
+/// Direct (statically named) calls lexically inside `closure`, in pre-order.
+/// Dynamic method calls and macros are skipped: their targets cannot be
+/// resolved from the call site alone. Nested item bodies (`fn`, `impl`, ...)
+/// are skipped too: they only run when the item itself is invoked.
+fn collect_closure_direct_calls(closure: Node, src: &str, out: &mut Vec<(String, i64)>) {
+    if out.len() >= MAX_CLOSURE_CALLBACK_CALLEES {
+        return;
+    }
+    let mut cursor = closure.walk();
+    for child in closure.children(&mut cursor) {
+        if child.kind() == "call_expression" {
+            if let Some(func) = child.child_by_field_name("function") {
+                if let Some(name) = direct_callee_name(func, src) {
+                    if !out.iter().any(|(seen, _)| seen == &name) {
+                        out.push((name, line_of(child)));
+                    }
+                }
+            }
+        }
+        if child.kind().ends_with("_item")
+            || matches!(child.kind(), "macro_definition" | "macro_invocation")
+        {
+            continue;
+        }
+        collect_closure_direct_calls(child, src, out);
+        if out.len() >= MAX_CLOSURE_CALLBACK_CALLEES {
+            break;
+        }
+    }
 }
 
 /// Bare identifiers (or `&ident`) passed as arguments: potential callback edges.

@@ -1,6 +1,7 @@
-//! HTTP tool gateway: the understanding agent reaches the code graph only
+//! HTTP tool gateway: the understanding agents reach the code graph only
 //! through `POST /api/tools/{name}`, authenticated by a session token minted
-//! for one run; `GET /api/tools/manifest` is public (skill registration).
+//! for one run and bound to one role (production = document agent, review =
+//! reviewer); `GET /api/tools/manifest` is public (skill registration).
 
 use crate::state::{AppState, ServerConfig};
 use axum::body::Bytes;
@@ -9,7 +10,9 @@ use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use cg_analyzer::understanding::tools::{self, ToolContext, ToolError, ToolRequest, ToolScope};
+use cg_analyzer::understanding::tools::{
+    self, ToolContext, ToolError, ToolRequest, ToolRole, ToolScope,
+};
 use cg_analyzer::understanding::ToolEndpoint;
 use cg_core::Repo;
 use serde_json::{json, Value};
@@ -40,28 +43,73 @@ pub fn base_url(cfg: &ServerConfig) -> String {
         .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port))
 }
 
-/// Mint a session token for one understanding run and return the endpoint
-/// handed to the agent. The session id doubles as the staging directory name.
+/// Mint the session tokens of one understanding run and return the endpoint
+/// handed to the orchestrator. Both tokens share the session id (which doubles
+/// as the staging directory name): `token` carries the production role for the
+/// document agent, `review_token` the review role for the reviewer, so each
+/// agent only ever sees its own tool list.
 pub fn endpoint(state: &AppState, feature_repo_id: &str, feature: &str) -> ToolEndpoint {
     let session = tools::new_session_id();
-    let token = state.tool_tokens.issue(ToolScope {
-        repo_id: feature_repo_id.into(),
-        feature: feature.into(),
-        session: session.clone(),
-    });
+    let token = issue(
+        state,
+        feature_repo_id,
+        feature,
+        &session,
+        ToolRole::Production,
+    );
+    let review_token = issue(state, feature_repo_id, feature, &session, ToolRole::Review);
     ToolEndpoint {
         base_url: base_url(&state.cfg),
         session,
         token,
+        review_token: Some(review_token),
     }
 }
 
-/// Revoke the token once the run is over (idempotent).
-pub fn revoke(state: &AppState, endpoint: &ToolEndpoint) {
-    state.tool_tokens.revoke(&endpoint.token);
+fn issue(
+    state: &AppState,
+    feature_repo_id: &str,
+    feature: &str,
+    session: &str,
+    role: ToolRole,
+) -> String {
+    state.tool_tokens.issue(ToolScope {
+        repo_id: feature_repo_id.into(),
+        feature: feature.into(),
+        session: session.into(),
+        role,
+    })
 }
 
-/// Manifest plus the `ok` envelope and the call convention.
+/// Outcome of [`revoke`]: `true` when the token was still known and got removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Revoked {
+    pub production: bool,
+    /// `false` when the endpoint carried no review token.
+    pub review: bool,
+}
+
+/// Revoke both tokens of a finished run (idempotent). Each token is removed on
+/// its own, so a token that is already gone — or was never minted — never keeps
+/// the other one alive. Token values are never logged.
+pub fn revoke(state: &AppState, endpoint: &ToolEndpoint) -> Revoked {
+    let production = state.tool_tokens.revoke(&endpoint.token);
+    let review = endpoint
+        .review_token
+        .as_deref()
+        .is_some_and(|token| state.tool_tokens.revoke(token));
+    if !production {
+        tracing::debug!("production session token was already revoked");
+    }
+    if endpoint.review_token.is_some() && !review {
+        tracing::debug!("review session token was already revoked");
+    }
+    Revoked { production, review }
+}
+
+/// Manifest of the production role plus the `ok` envelope and the call
+/// convention. It lists `PRODUCTION_TOOLS` only: the review-only tools belong
+/// to the reviewer's manifest (`tools::manifest_for(ToolRole::Review)`).
 pub fn manifest_body() -> Value {
     let mut value = tools::manifest();
     if let Some(map) = value.as_object_mut() {
@@ -78,10 +126,12 @@ pub fn manifest_body() -> Value {
     value
 }
 
-/// HTTP status of one tool error code (`internal` and unknown codes -> 500).
+/// HTTP status of one tool error code: validation failures (including a
+/// report that violates its schema) are `400`; `internal` and unknown codes
+/// -> 500.
 pub fn status_for(code: &str) -> StatusCode {
     match code {
-        "bad_request" => StatusCode::BAD_REQUEST,
+        "bad_request" | "invalid_report" => StatusCode::BAD_REQUEST,
         "forbidden" => StatusCode::FORBIDDEN,
         "not_found" => StatusCode::NOT_FOUND,
         "too_large" => StatusCode::PAYLOAD_TOO_LARGE,

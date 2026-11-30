@@ -5,7 +5,7 @@ use cg_core::{EdgeKind, EdgeRow, EdgeSource, NewEdge};
 use libsql::{params, Connection};
 
 const COLS: &str = "e.id, e.repo_id, e.caller_id, e.callee_id, e.callee_name, e.kind, e.source, \
-                    e.confidence, e.evidence, e.task_id";
+                    e.confidence, e.evidence, e.task_id, e.line";
 
 fn map_edge(row: &libsql::Row) -> Result<EdgeRow> {
     let kind: String = row.get(5)?;
@@ -17,14 +17,11 @@ fn map_edge(row: &libsql::Row) -> Result<EdgeRow> {
         callee_id: row.get(3)?,
         callee_name: row.get(4)?,
         kind: EdgeKind::parse(&kind).unwrap_or(EdgeKind::DirectFn),
-        source: if source == "llm" {
-            EdgeSource::Llm
-        } else {
-            EdgeSource::Ast
-        },
+        source: EdgeSource::parse(&source).unwrap_or(EdgeSource::Ast),
         confidence: row.get(7)?,
         evidence: row.get(8)?,
         task_id: row.get(9)?,
+        line: row.get(10)?,
     })
 }
 
@@ -34,12 +31,13 @@ pub async fn insert(conn: &Connection, repo_id: i64, edges: &[NewEdge]) -> Resul
     for e in edges {
         n += conn
             .execute(
-                "INSERT INTO call_edges(repo_id, caller_id, callee_name, kind, source, confidence, evidence, task_id)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO call_edges(repo_id, caller_id, callee_name, kind, source, confidence, evidence, task_id, line)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(caller_id, callee_name, kind, source) DO UPDATE SET
                     confidence = excluded.confidence,
                     evidence = excluded.evidence,
-                    task_id = excluded.task_id",
+                    task_id = excluded.task_id,
+                    line = COALESCE(excluded.line, call_edges.line)",
                 params![
                     repo_id,
                     e.caller_id,
@@ -48,7 +46,8 @@ pub async fn insert(conn: &Connection, repo_id: i64, edges: &[NewEdge]) -> Resul
                     e.source.as_str(),
                     e.confidence,
                     e.evidence.as_deref(),
-                    e.task_id
+                    e.task_id,
+                    e.line
                 ],
             )
             .await?;

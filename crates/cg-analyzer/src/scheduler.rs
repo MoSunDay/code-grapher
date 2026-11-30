@@ -108,6 +108,7 @@ pub async fn run_task(
                 confidence: c.confidence.clamp(0.0, 1.0),
                 evidence,
                 task_id: Some(task.id),
+                line: c.line,
             }],
         )
         .await?;

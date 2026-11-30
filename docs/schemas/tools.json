@@ -2,13 +2,35 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "code-grapher/understanding/tools/1",
   "title": "code-grapher understanding tool gateway manifest",
-  "description": "Superset of `cg_analyzer::understanding::tools::manifest()` (crates/cg-analyzer/src/understanding/tools/mod.rs): same `schema`, `transport` and `tools[].name` list/order as `TOOL_NAMES`, plus the call convention, per-tool `args` JSON Schemas, bounded `returns` and the error object (`$defs.error`). `GET /api/tools/manifest` serves the smaller runtime manifest with `ok:true` and `endpoint` added. Every `args` schema follows JSON Schema draft 2020-12; unknown argument keys are ignored by the gateway. `args`/`returns` reference `#/$defs/...` of this root document: validate them with the whole document as the schema resource.",
+  "description": "Superset of `cg_analyzer::understanding::tools::manifest_for(role)` (crates/cg-analyzer/src/understanding/tools/manifest.rs): same `schema`, `transport` and `tools[].name` list/order as `TOOL_NAMES` (13 = the 10 `production` tools followed by the 3 review-only ones), plus the role scoping (`roles`), the call convention, per-tool `args` JSON Schemas, bounded `returns` and the error object (`$defs.error`). Each agent only gets its role's manifest: `GET /api/tools/manifest` serves the production role with `ok:true` and `endpoint` added; the `tools/manifest.json` registered for `cg-repo-understanding` is the production manifest, the one registered for `cg-repo-review` is the review manifest (`\"role\":\"review\"`, 8 tools). Every `args` schema follows JSON Schema draft 2020-12; unknown argument keys are ignored by the gateway. `args`/`returns` reference `#/$defs/...` of this root document: validate them with the whole document as the schema resource.",
   "schema": "code-grapher/understanding/tools/1",
   "transport": "http",
+  "roles": {
+    "description": "A session token is minted for exactly one role (`ToolScope.role`); `dispatch` rejects a tool outside that role with 403 `forbidden` (`tool \"<name>\" is not available to the <role> role`) before any handler runs. One understanding run issues two tokens that share the session id: `ToolEndpoint.token` (production, used by `cg-repo-understanding`) and `ToolEndpoint.review_token` (review, used by `cg-repo-review`).",
+    "production": {
+      "description": "`PRODUCTION_TOOLS` — the document agent (`cg-repo-understanding`, skill `repo-understanding`). Also the list of the public `GET /api/tools/manifest`.",
+      "tools": ["repo_overview", "list_modules", "list_symbols", "call_chains", "read_file", "ensure_module_chain", "ensure_index_md", "write_artifact", "split_markdown", "finalize_artifacts"]
+    },
+    "review": {
+      "description": "`REVIEW_TOOLS` — the review agent (`cg-repo-review`, skill `repo-understanding-review`): read-only graph access, the baseline / staged-artifact readers and the single report writer.",
+      "tools": ["repo_overview", "list_modules", "list_symbols", "call_chains", "read_file", "read_ast_baseline", "read_artifact", "write_review_report"]
+    }
+  },
+  "manifest": {
+    "description": "Runtime manifest per role (`tools::manifest_for`): `{schema, transport, role, tools:[{name, description}]}` with only the role's tools in `TOOL_NAMES` order. `GET /api/tools/manifest` adds `ok:true` and `endpoint` (the object below) and always serves the `production` role.",
+    "type": "object",
+    "required": ["schema", "transport", "role", "tools"],
+    "properties": {
+      "schema": { "const": "code-grapher/understanding/tools/1" },
+      "transport": { "const": "http" },
+      "role": { "enum": ["production", "review"] },
+      "tools": { "type": "array", "items": { "type": "object", "required": ["name", "description"], "properties": { "name": { "type": "string" }, "description": { "type": "string" } } } }
+    }
+  },
   "endpoint": {
     "method": "POST",
     "path": "/api/tools/{name}",
-    "auth": "Authorization: Bearer <session token>",
+    "auth": "Authorization: Bearer <session token> (one token per role per run; a token only opens its role's tools)",
     "body": "JSON object of arguments; an empty body or `null` means no arguments (anything else is `bad_request`)",
     "success": { "status": 200, "body": "tool-specific result object (`tools[].returns`)" },
     "failure": { "status": "see `errors`", "body": { "$ref": "#/$defs/error" } }
@@ -16,11 +38,12 @@
   "errors": {
     "bad_request": { "status": 400, "meaning": "missing/invalid argument, non-object body, unknown tool name" },
     "unauthorized": { "status": 401, "meaning": "missing bearer token, or token unknown/revoked (job already finished or server restarted)" },
-    "forbidden": { "status": 403, "meaning": "path escapes `docs/<feature>/`, absolute path, unsafe component" },
-    "not_found": { "status": 404, "meaning": "unknown module/file, or the token's repository identity no longer exists" },
+    "forbidden": { "status": 403, "meaning": "tool outside the session token's role (cross-role call, checked before any handler), path escapes `docs/<feature>/` / the staging area, absolute path, unsafe component; also a production write tool (`write_artifact`, `split_markdown`, `ensure_module_chain`, `ensure_index_md`) targeting the review namespace — a normalized top-level `review` (bare or `review/…`), `review.json`, or anything under `review.json/` (`\"<rel>\" belongs to the review namespace; production tools may not write it`; hint `only the review role writes review/<slug>.json (write_review_report)`)" },
+    "not_found": { "status": 404, "meaning": "unknown module/file, or the token's repository identity no longer exists; review tools: no AST baseline persisted yet, module not part of the baseline, artifact not staged in this session (or the staging area is gone)" },
     "too_large": { "status": 413, "meaning": "artifact > 256 KiB or `.md` > 400 lines" },
     "invalid_tree": { "status": 422, "meaning": "layout violations; `error` joins every `path: message` with `; `" },
-    "internal": { "status": 500, "meaning": "database/filesystem failure, unknown symbol `kind`, unreadable file" }
+    "invalid_report": { "status": 400, "meaning": "`write_review_report` argument violates docs/schemas/review-report.json (unknown field, bad verdict/kind, missing evidence or confidence, `path` not `review/<slug>.json`, limits exceeded); `error` names the field. `tools::status_for` maps the code to HTTP 400 (same class as `bad_request`, not 500/422); the body keeps `code:\"invalid_report\"`." },
+    "internal": { "status": 500, "meaning": "database/filesystem failure, unknown symbol `kind`, unreadable file, baseline document that does not parse" }
   },
   "tools": [
     {
@@ -148,7 +171,7 @@
                 "from_file": { "type": "string" },
                 "to": { "type": "string", "description": "Callee `qual_path`, or the raw callee name when unresolved." },
                 "kind": { "$ref": "#/$defs/edgeKind" },
-                "source": { "enum": ["ast", "llm"] }
+                "source": { "enum": ["ast", "llm", "review"], "description": "`review` = completion edge asserted by a module review (`complete` stage)." }
               }
             }
           }
@@ -186,7 +209,7 @@
         "required": ["module"],
         "properties": {
           "module": { "type": "string", "minLength": 1, "description": "Module name (`layout::module_of`); a module without indexed files is `not_found`." },
-          "path": { "type": "string", "description": "Target directory relative to `docs/<feature>/`; defaults to `modules/<module>`. The file written is `<path>/chain.json`." }
+          "path": { "type": "string", "description": "Target directory relative to `docs/<feature>/`; defaults to `modules/<module>`. The file written is `<path>/chain.json`. A target whose normalized first segment is `review` (`review/…`), `review.json`, or anything under `review.json/…` is `forbidden`: production tools never write the review namespace." }
         }
       },
       "returns": {
@@ -205,7 +228,7 @@
       "args": {
         "type": "object",
         "properties": {
-          "dir": { "type": "string", "description": "Directory relative to `docs/<feature>/` (trailing `/` ignored); empty = feature root. Absolute paths or `..` are `forbidden`." },
+          "dir": { "type": "string", "description": "Directory relative to `docs/<feature>/` (trailing `/` ignored); empty = feature root. Absolute paths or `..` are `forbidden`; a directory in the review namespace (normalized first segment `review/`, `review.json`, or anything under `review.json/…`) is also `forbidden`." },
           "entries": {
             "type": "array",
             "description": "Index rows (see docs/schemas/index.json); omitted = derived from the directory listing. Ignored when the index already exists.",
@@ -230,7 +253,7 @@
         "type": "object",
         "required": ["path", "content"],
         "properties": {
-          "path": { "type": "string", "minLength": 1, "description": "Relative to `docs/<feature>/`; an optional `docs/<feature>/` prefix is stripped, any other `docs/…` prefix is `forbidden`." },
+          "path": { "type": "string", "minLength": 1, "description": "Relative to `docs/<feature>/`; an optional `docs/<feature>/` prefix is stripped, any other `docs/…` prefix is `forbidden`. A normalized top-level `review/`, `review.json`, or anything under `review.json/…` is `forbidden` (only the review role's `write_review_report` writes `review/<slug>.json`; Rust `complete` writes `review/index.md` + `review.json` directly, not through the gateway)." },
           "content": { "type": "string", "description": "UTF-8 text, ≤ 256 KiB; `.md` files must have ≤ 400 lines (counted without a trailing newline)." }
         }
       },
@@ -250,7 +273,7 @@
         "type": "object",
         "required": ["path", "content"],
         "properties": {
-          "path": { "type": "string", "minLength": 1, "description": "Path of the first part, relative to `docs/<feature>/`." },
+          "path": { "type": "string", "minLength": 1, "description": "Path of the first part, relative to `docs/<feature>/`. A normalized top-level `review/`, `review.json`, or anything under `review.json/…` is `forbidden` (production tools never write the review namespace)." },
           "content": { "type": "string", "description": "Whole document. Parts are cut greedily at ≤400 lines, preferring the last H2, then H3, then blank line at ≥100 lines into the part; later parts get a `-N` suffix (`a.md` → `a-2.md`, `a-3.md`)." }
         }
       },
@@ -278,6 +301,96 @@
           "feature": { "type": "string" }
         }
       }
+    },
+    {
+      "name": "read_ast_baseline",
+      "description": "Persisted AST baseline of the repo (modules, flows, dynamic edges). Review role only.",
+      "args": {
+        "type": "object",
+        "properties": {
+          "module": { "type": "string", "description": "Exact module name (`list_modules` name). Filters to that one module and returns it as a full document; unknown module → 404 `not_found`." },
+          "detail": { "type": "boolean", "default": false, "description": "Return full module documents instead of the brief index; the default `limit` becomes 5." },
+          "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "Clamped to 1..50; default 50 (5 with `detail`). Non-integers fall back to the default." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "description": "The persisted `repo_ast_baselines` row plus the parsed document (docs/schemas/ast-baseline.json). 404 `not_found` before the first agent-mode run of the repository.",
+        "properties": {
+          "ok": { "const": true },
+          "schema": { "const": "code-grapher/understanding/ast-baseline/1" },
+          "repo": { "type": "string" },
+          "repo_id": { "type": "integer", "description": "Database id of the repository." },
+          "index_run_id": { "type": "integer", "minimum": 0 },
+          "fingerprint": { "type": "string" },
+          "built_at": { "type": "string" },
+          "counts": { "type": "object", "properties": { "modules": { "type": "integer" }, "symbols": { "type": "integer" }, "edges": { "type": "integer" } } },
+          "limits": { "type": "object", "properties": { "modules": { "const": 50 }, "flows": { "const": 50 }, "dynamic_edges": { "const": 200 }, "fact_rows": { "const": 5000 } } },
+          "stats": { "type": "object" },
+          "modules": {
+            "type": "array", "maxItems": 50,
+            "description": "Brief entries `{module, files, loc, symbols, edges, entry_points, dynamic_edge_total, truncated}` unless `module` or `detail` is given (then the full module document of the baseline schema, with `layers` / `flows` / `external` / `dynamic_edges`).",
+            "items": { "type": "object", "required": ["module", "files", "loc", "symbols", "edges", "entry_points", "dynamic_edge_total", "truncated"] }
+          },
+          "total": { "type": "integer", "minimum": 0, "description": "Modules selected before the `limit` cut." },
+          "returned": { "type": "integer", "minimum": 0 },
+          "truncated": { "type": "boolean", "description": "`total > returned`." }
+        }
+      }
+    },
+    {
+      "name": "read_artifact",
+      "description": "Bounded read of one file staged in this session. Review role only.",
+      "args": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string", "minLength": 1, "description": "Path relative to `docs/<feature>/` (the `docs/<feature>/` prefix is stripped) of a file the production agent staged in this session, e.g. `modules/crates/cg-core/index.md` or `modules/crates/cg-core/chain.json`." },
+          "max_bytes": { "type": "integer", "minimum": 256, "maximum": 262144, "default": 16384, "description": "Clamped to 256..262144 (16 KiB default, 256 KiB max)." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "path": { "type": "string", "description": "Normalized path relative to `docs/<feature>/`." },
+          "bytes": { "type": "integer", "description": "Length of the returned `content`." },
+          "size": { "type": "integer", "description": "Full size of the staged file." },
+          "truncated": { "type": "boolean", "description": "`size > bytes`." },
+          "content": { "type": "string" }
+        }
+      }
+    },
+    {
+      "name": "write_review_report",
+      "description": "Validate and write one module review report to review/<slug>.json. Review role only; the only agent-writable file in the review namespace (production write tools get 403 `forbidden` there, and Rust `complete` — not this tool — writes `review/index.md` + `review.json`).",
+      "args": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "anyOf": [
+              { "$ref": "review-report.json" },
+              { "type": "string", "description": "The same object as JSON text (parsed first; invalid JSON → `invalid_report`)." }
+            ],
+            "description": "The report (docs/schemas/review-report.json). Exactly one of `report` / `content` is required; neither → 400 `bad_request`."
+          },
+          "content": { "type": "string", "description": "Alternative to a string `report`: the report as JSON text." },
+          "path": { "type": "string", "pattern": "^review/[A-Za-z0-9][A-Za-z0-9_-]{0,63}\\.json$", "description": "Target relative to `docs/<feature>/`; defaults to the slug derived from `module` (`tools::slug::slug_of`: `/` → `-`, a literal `-` doubled, e.g. `crates/cg-core` → `review/crates-cg--core.json`; any other character / non-alphanumeric first char / more than 64 chars → `u` + 16 hex chars, FNV-1a of the module name; nothing is skipped). An explicit `path` must equal the derived `review/<slug>.json`, anything else → `invalid_report`." }
+        }
+      },
+      "returns": {
+        "type": "object",
+        "properties": {
+          "ok": { "const": true },
+          "path": { "type": "string", "description": "Written path relative to `docs/<feature>/`." },
+          "schema": { "const": "code-grapher/understanding/review-report/1" },
+          "module": { "type": "string" },
+          "verdict": { "enum": ["confirmed", "incorrect", "unverified"] },
+          "dynamic_facts": { "type": "integer", "description": "Number of facts written." },
+          "edges": { "type": "integer", "description": "Number of edges written (only evidenced ones with a known caller later reach the graph)." },
+          "missing": { "type": "integer", "description": "Number of `missing` entries written." }
+        }
+      }
     }
   ],
   "$defs": {
@@ -287,14 +400,17 @@
       "required": ["error", "code", "hint"],
       "properties": {
         "error": { "type": "string", "description": "Human-readable message; for `invalid_tree` every violation as `path: message` joined by `; `." },
-        "code": { "enum": ["bad_request", "unauthorized", "forbidden", "not_found", "too_large", "invalid_tree", "internal"] },
+        "code": { "enum": ["bad_request", "unauthorized", "forbidden", "not_found", "too_large", "invalid_tree", "invalid_report", "internal"] },
         "hint": { "type": "string", "description": "What the agent should do next." }
       },
       "examples": [
         { "error": "document has 431 lines > 400", "code": "too_large", "hint": "split the document or narrow the query" },
-        { "error": "docs/仓库理解/overview.md: required document overview.md is absent", "code": "invalid_tree", "hint": "fix the listed artifacts and finalize again" }
+        { "error": "docs/仓库理解/overview.md: required document overview.md is absent", "code": "invalid_tree", "hint": "fix the listed artifacts and finalize again" },
+        { "error": "tool \"write_artifact\" is not available to the review role", "code": "forbidden", "hint": "use the session token issued for this run" },
+        { "error": "unknown field \"confidence_score\"; allowed: [\"kind\", \"subject\", \"object\", \"detail\", \"confidence\", \"evidence\", \"line\"]", "code": "invalid_report", "hint": "fix the report to match schema code-grapher/understanding/review-report/1 and write it again" }
       ]
     },
+    "edgeSource": { "enum": ["ast", "llm", "review"] },
     "symbolKind": { "enum": ["function", "method", "closure", "struct", "enum", "trait", "type", "const", "static", "macro", "impl", "mod"] },
     "edgeKind": { "enum": ["direct_fn", "dynamic_method", "callback", "fn_ptr", "macro"] },
     "chainStats": {

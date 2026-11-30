@@ -92,6 +92,7 @@ async fn indexes_and_increments() {
         .find(|e| e.kind == EdgeKind::DirectFn)
         .unwrap();
     assert_eq!(direct.callee_id, b_id);
+    assert_eq!(direct.line, Some(1), "parser call line is preserved");
     // method call recorded as dynamic
     let (_, methods) = symbols::list(
         &db,
@@ -108,9 +109,11 @@ async fn indexes_and_increments() {
     .unwrap();
     let flip = methods.iter().find(|s| s.name == "flip").unwrap();
     let flip_callees = edges::for_caller(&db, flip.id).await.unwrap();
-    assert!(flip_callees
+    let on = flip_callees
         .iter()
-        .any(|e| e.kind == EdgeKind::DynamicMethod && e.callee_name == "on"));
+        .find(|e| e.kind == EdgeKind::DynamicMethod && e.callee_name == "on")
+        .unwrap();
+    assert_eq!(on.line, Some(4), "nested call keeps its source line");
 
     // tasks auto-enqueued for function-likes
     let tsks = cg_db::tasks::list(&db, repo.id, None, 100).await.unwrap();

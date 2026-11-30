@@ -1,24 +1,30 @@
 //! Shared scaffolding of the agent-mode scenarios: the temp checkout + DB
-//! fixture, the tool-gateway material of the simulated agent, and the
+//! fixture, the tool-gateway material of the simulated agents, and the
 //! `generate` call with its progress sink.
 
 use cg_analyzer::opencode::OpencodeClient;
-use cg_analyzer::understanding::tools::{self, graph, ToolScope};
+use cg_analyzer::understanding::tools::{self, graph, ToolRole, ToolScope};
 use cg_analyzer::understanding::{self, validate, DocConfig, DocProgress, Mode, ToolEndpoint};
-use cg_core::{ParsedSymbol, Repo, SymbolKind};
+use cg_core::{EdgeKind, EdgeSource, NewEdge, ParsedSymbol, Repo, SymbolKind};
 use libsql::Connection;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::mock::review_sim::ReviewBehavior;
 use crate::mock::sim::{Behavior, SimEnv};
 use crate::mock::{Control, Mock};
 
 /// MR / branch name used by every scenario.
 pub const FEATURE: &str = "代理理解";
-/// Session id bound into the token; it also names the staging directory.
+/// Session id bound into both tokens; it also names the staging directory.
 pub const SESSION: &str = "sess-1";
+/// Production-role token of the simulated document agent.
 pub const TOKEN: &str = "tok-agent-test";
+/// Review-role token of the same session (carried by the review prompts only).
+pub const REVIEW_TOKEN: &str = "tok-review-test";
+/// Closing line of the simulated reviewer in [`ReviewBehavior::Blocked`].
+pub use crate::mock::review_sim::REVIEW_BLOCK_REASON;
 /// cg-server URL placed in the task prompts; the simulated agent calls the
 /// tools in process, so nothing listens here.
 pub const GATEWAY: &str = "http://127.0.0.1:7800";
@@ -27,7 +33,9 @@ pub const BLOCK_REASON: &str = "模拟 agent 被配置为拒绝所有任务";
 
 pub type Events = Arc<Mutex<Vec<DocProgress>>>;
 
-/// Temp repo checkout, local DB with two indexed symbols, empty feature root.
+/// Temp repo checkout, local DB with three symbols (`Config`, `run`,
+/// `helper`) and one AST edge `run -> Config` (unresolved, line 2), empty
+/// feature root.
 pub struct Fixture {
     /// Kept for its `Drop`: the checkout, DB and feature root live inside.
     #[allow(dead_code)]
@@ -76,14 +84,32 @@ impl Fixture {
             parent_qual: None,
             is_pub: true,
         };
-        cg_db::symbols::replace_file_symbols(
+        let ids = cg_db::symbols::replace_file_symbols(
             &db,
             repo.id,
             file_id,
             &[
                 symbol(SymbolKind::Struct, "Config", 1),
                 symbol(SymbolKind::Function, "run", 2),
+                symbol(SymbolKind::Function, "helper", 2),
             ],
+        )
+        .await
+        .unwrap();
+        // Parser-made edge: the review must leave it exactly as it is.
+        cg_db::edges::insert(
+            &db,
+            repo.id,
+            &[NewEdge {
+                caller_id: ids["run"],
+                callee_name: "Config".into(),
+                kind: EdgeKind::DirectFn,
+                source: EdgeSource::Ast,
+                confidence: 1.0,
+                evidence: None,
+                task_id: None,
+                line: Some(2),
+            }],
         )
         .await
         .unwrap();
@@ -119,6 +145,7 @@ impl Fixture {
                 repo_id: self.repo_id(),
                 feature: FEATURE.to_string(),
                 session: SESSION.to_string(),
+                role: ToolRole::Production,
             },
         })
     }
@@ -145,18 +172,33 @@ impl Fixture {
     }
 }
 
-/// Mock control plane whose simulated agent behaves per `behavior`.
+/// Mock control plane whose simulated document agent behaves per `behavior`
+/// and whose simulated reviewer writes its report.
 pub async fn spawn(fx: &Fixture, behavior: Behavior) -> (Mock, OpencodeClient) {
-    let mock = crate::mock::spawn_mock(Control::new(fx.sim_env(), behavior)).await;
+    spawn_with(fx, behavior, ReviewBehavior::Write).await
+}
+
+/// Mock control plane with explicit behaviours of both simulated agents.
+pub async fn spawn_with(
+    fx: &Fixture,
+    behavior: Behavior,
+    review: ReviewBehavior,
+) -> (Mock, OpencodeClient) {
+    let mut control = Control::new(fx.sim_env(), behavior);
+    control.review_behavior = review;
+    let mock = crate::mock::spawn_mock(control).await;
     let client = OpencodeClient::new(mock.base_url(), None);
     (mock, client)
 }
 
+/// Both session tokens: the production agent and the reviewer share the
+/// session id (hence the staging directory) and differ in role only.
 pub fn endpoint() -> ToolEndpoint {
     ToolEndpoint {
         base_url: GATEWAY.to_string(),
         session: SESSION.to_string(),
         token: TOKEN.to_string(),
+        review_token: Some(REVIEW_TOKEN.to_string()),
     }
 }
 
@@ -165,14 +207,27 @@ pub fn config() -> DocConfig {
         feature_name: FEATURE.to_string(),
         timeout: Duration::from_secs(10),
         mode: Mode::Agent,
+        review_cap: cg_analyzer::understanding::review::DEFAULT_CAP,
     }
 }
 
-/// Agent-mode `generate` with the gateway endpoint, progress into `events`.
+/// Agent-mode `generate` with the default config and endpoint.
 pub async fn run(
     fx: &Fixture,
     client: &OpencodeClient,
     events: &Events,
+) -> anyhow::Result<understanding::DocResult> {
+    run_with(fx, client, events, &config(), &endpoint()).await
+}
+
+/// Agent-mode `generate` with an explicit config and endpoint, progress into
+/// `events`.
+pub async fn run_with(
+    fx: &Fixture,
+    client: &OpencodeClient,
+    events: &Events,
+    cfg: &DocConfig,
+    endpoint: &ToolEndpoint,
 ) -> anyhow::Result<understanding::DocResult> {
     let sink = events.clone();
     understanding::generate(
@@ -180,8 +235,8 @@ pub async fn run(
         &fx.repo,
         &fx.feature_root,
         client,
-        &config(),
-        Some(&endpoint()),
+        cfg,
+        Some(endpoint),
         move |p| sink.lock().unwrap_or_else(|e| e.into_inner()).push(p),
     )
     .await
@@ -193,6 +248,15 @@ pub fn events() -> Events {
 
 pub fn doc_path(rel: &str) -> String {
     format!("docs/{FEATURE}/{rel}")
+}
+
+/// Call edges of the fixture repo, newest last.
+pub async fn edges(fx: &Fixture) -> Vec<cg_core::EdgeRow> {
+    let mut rows = cg_db::edges::list_repo(&fx.db, fx.repo.id, 100)
+        .await
+        .unwrap();
+    rows.sort_by_key(|e| e.id);
+    rows
 }
 
 /// The one indexed module (`src`): `(chain.json path, module document path)`

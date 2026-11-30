@@ -1,9 +1,10 @@
 //! Read-only graph tools: bounded facts from the code-graph DB and the local
 //! checkout. Every response is capped so it fits a small context window.
 
+use crate::understanding::chain::RepoFacts;
 use crate::understanding::layout;
 use anyhow::{Context, Result};
-use cg_core::{Repo, SymbolKind};
+use cg_core::{FileRow, Repo, SymbolKind};
 use cg_db::{edges, files, symbols};
 use libsql::Connection;
 use serde::Serialize;
@@ -21,6 +22,9 @@ pub const MAX_EDGES: usize = 50;
 pub const DEFAULT_FILE_BYTES: usize = 4 * 1024;
 /// Maximum bytes returned by `read_file`.
 pub const MAX_FILE_BYTES: usize = 32 * 1024;
+/// Upper bound on symbols / edges loaded for chain and baseline builds
+/// (files are always loaded in full: the module list needs every path).
+pub const MAX_FACT_ROWS: i64 = 5000;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ModuleInfo {
@@ -74,13 +78,38 @@ pub async fn repo_overview(conn: &Connection, repo: &Repo) -> Result<Value> {
     }))
 }
 
-/// `list_modules`: modules derived from indexed file paths.
-pub async fn list_modules(conn: &Connection, repo_id: i64, max: usize) -> Result<Value> {
-    let cap = max.clamp(1, MAX_MODULES);
-    let file_rows = files::list(conn, repo_id).await?;
+/// Load every fact the pure builders (`chain::build`, `baseline::build`)
+/// need for one repository: files in full, symbols and edges bounded by
+/// [`MAX_FACT_ROWS`]. The only DB touchpoint of the chain / baseline path.
+pub async fn repo_facts(conn: &Connection, repo_id: i64) -> Result<RepoFacts> {
+    let files = files::list(conn, repo_id).await?;
+    let (_, symbols) = symbols::list(
+        conn,
+        repo_id,
+        &symbols::SymbolFilter {
+            kind: None,
+            q: None,
+            file_id: None,
+            limit: MAX_FACT_ROWS,
+            offset: 0,
+        },
+    )
+    .await?;
+    let edges = edges::list_repo(conn, repo_id, MAX_FACT_ROWS).await?;
+    Ok(RepoFacts {
+        files,
+        symbols,
+        edges,
+    })
+}
+
+/// Modules derived from indexed paths, sorted by LOC desc then name (pure).
+/// `list_modules` and the AST baseline share this selection so both rank
+/// modules identically.
+pub fn module_infos(file_rows: &[FileRow]) -> Vec<ModuleInfo> {
     let mut by_module: BTreeMap<String, (i64, i64)> = BTreeMap::new();
     let mut symbols_per_file: HashMap<i64, i64> = HashMap::new();
-    for f in &file_rows {
+    for f in file_rows {
         let entry = by_module
             .entry(layout::module_of(&f.path))
             .or_insert((0, 0));
@@ -109,6 +138,14 @@ pub async fn list_modules(conn: &Connection, repo_id: i64, max: usize) -> Result
         })
         .collect();
     modules.sort_by(|a, b| b.loc.cmp(&a.loc).then(a.name.cmp(&b.name)));
+    modules
+}
+
+/// `list_modules`: modules derived from indexed file paths.
+pub async fn list_modules(conn: &Connection, repo_id: i64, max: usize) -> Result<Value> {
+    let cap = max.clamp(1, MAX_MODULES);
+    let file_rows = files::list(conn, repo_id).await?;
+    let mut modules = module_infos(&file_rows);
     let total = modules.len();
     modules.truncate(cap);
     Ok(json!({

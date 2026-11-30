@@ -81,13 +81,43 @@ export const KIND_NODE_COLORS: Record<string, string> = {
   mod: '#b1bac4',
 }
 
-export const EDGE_SOURCE_META: Record<
-  EdgeSource,
-  { label: string; tagColor: string; line: string }
-> = {
+export interface EdgeSourceMeta {
+  /** Tag / 图例 / 条形图上的来源名 */
+  label: string
+  /** antd Tag 预设色（SourceBadge） */
+  tagColor: string
+  /** 暗色底（#0d1117）上的线条/条形色：G6 边、调用图图例、仪表盘条形；对比度 ≥ 3:1 */
+  line: string
+}
+
+/**
+ * 调用边来源元数据。新增 EdgeSource 成员时必须在此登记（Record<EdgeSource, …> 由编译器强制）。
+ * review 用 GitHub dark 成功绿（theme.colorSuccess）：与灰色 AST、紫色 LLM 线条在暗底上明显可区分。
+ */
+export const EDGE_SOURCE_META: Record<EdgeSource, EdgeSourceMeta> = {
   ast: { label: 'AST', tagColor: 'geekblue', line: '#8b949e' },
   llm: { label: 'LLM', tagColor: 'purple', line: '#bc8cff' },
+  review: { label: 'Review', tagColor: 'green', line: '#3fb950' },
 }
+
+/**
+ * 按来源查元数据的唯一入口（G6 边着色、徽标、图例、仪表盘共用）。
+ * 来源值来自网络/数据库，可能超出 EdgeSource：未知值用中性灰兜底并以原值作标签，
+ * 绝不落到某个具体来源的样式上。
+ */
+export function edgeSourceMeta(source: string): EdgeSourceMeta {
+  return (
+    EDGE_SOURCE_META[source as EdgeSource] ?? {
+      label: source,
+      tagColor: 'default',
+      line: '#8c8c8c',
+    }
+  )
+}
+
+/** 按声明顺序（ast → llm → review）排列的来源表，供图例等按表遍历而不手写每个来源 */
+export const EDGE_SOURCE_ENTRIES: ReadonlyArray<readonly [EdgeSource, EdgeSourceMeta]> =
+  Object.entries(EDGE_SOURCE_META) as Array<[EdgeSource, EdgeSourceMeta]>
 
 export const CENTER_NODE_COLOR = '#2f81f7'
 export const UNRESOLVED_NODE_COLOR = '#6e7681'

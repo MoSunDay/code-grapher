@@ -15,7 +15,8 @@ export type SymbolKind =
   | 'mod'
 
 export type EdgeKind = 'direct_fn' | 'dynamic_method' | 'callback' | 'fn_ptr' | 'macro'
-export type EdgeSource = 'ast' | 'llm'
+/** 调用边来源：ast = 解析器静态解析；llm = analyzer 推断；review = 理解评审确认（Rust EdgeSource） */
+export type EdgeSource = 'ast' | 'llm' | 'review'
 export type EdgeDirection = 'both' | 'callers' | 'callees'
 
 export interface RepoStats {
@@ -125,6 +126,8 @@ export interface EdgeView {
   source: EdgeSource
   confidence: number
   callee_name: string
+  /** 调用点所在行（1-based，Rust EdgeRow.line）；未知或旧服务端为 null/缺省 */
+  line?: number | null
   callee?: EdgeSymbolRef | null
   caller?: EdgeSymbolRef | null
 }
@@ -171,7 +174,8 @@ export interface RepoStatsPayload {
   totals: { files: number; symbols: number; edges: number; functions: number }
   symbols_by_kind: Record<string, number>
   edges_by_kind: Record<string, number>
-  edges_by_source: { ast: number; llm: number }
+  /** GROUP BY source：只含实际存在的来源键（ast / llm / review），无边的来源缺省 */
+  edges_by_source: Partial<Record<EdgeSource, number>>
   task_status: { pending: number; running: number; done: number; failed: number }
   recent_runs: IndexRun[]
 }
@@ -409,8 +413,22 @@ export interface DocGenerateResult {
   running: boolean
 }
 
-/** doc_progress.stage；register/prepare 仅 agent 模式，digest 仅 pipeline 模式；未知值在解析时退回 queued */
-export type DocStage = 'queued' | 'register' | 'prepare' | 'digest' | 'generate' | 'write'
+/**
+ * doc_progress.stage；register/prepare 仅 agent 模式，digest 仅 pipeline 模式；
+ * ast（基线已构建并持久化）/ review（评审 agent 运行中）/ complete（报告已持久化、动态边已应用）
+ * 为 agent 模式 write 之后的评审阶段；未知值在解析时退回 queued。
+ * 成员列表须与 ws-events.ts 的 isDocStage 逐项同步。
+ */
+export type DocStage =
+  | 'queued'
+  | 'register'
+  | 'prepare'
+  | 'digest'
+  | 'generate'
+  | 'write'
+  | 'ast'
+  | 'review'
+  | 'complete'
 export type DocOutcome = 'draft' | 'noop'
 /** 仓库理解模式（CG_UNDERSTANDING_MODE）；旧服务端的 doc_done 不带该字段，解析时按 pipeline 处理 */
 export type DocMode = 'agent' | 'pipeline'
@@ -442,6 +460,16 @@ export interface DocDoneEvent {
   agent: string | null
   /** 非致命问题，如 `overview.md: agent fallback (blocked: …)` 表示该文档已被确定性占位摘要替换；无则为 [] */
   warnings: string[]
+  /**
+   * agent 模式评审过的模块数（`unverified` 占位报告也计入）；pipeline 模式或
+   * `CG_REVIEW_MODULE_CAP=0` 时为 0。旧服务端的 doc_done 不带该字段，解析时按 0 处理。
+   */
+  reviewed: number
+  /**
+   * 评审阶段的非致命问题（`review/<slug>.json: …`、未入图的补全边），与 warnings 分列不重复；
+   * 无则为 []
+   */
+  review_warnings: string[]
 }
 
 export interface DocFailedEvent {

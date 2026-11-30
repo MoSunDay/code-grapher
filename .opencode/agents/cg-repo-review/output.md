@@ -1,0 +1,5 @@
+- 报告是单个 JSON 对象（UTF-8、无注释、无尾随逗号），`schema` 固定为 `code-grapher/understanding/review-report/1`，只允许 `schema`、`module`、`verdict`、`summary`、`dynamic_facts`、`edges`、`missing` 七个字段。
+- `module` 用基线 / `list_modules` 返回的模块路径原值；`verdict` ∈ `confirmed` | `incorrect` | `unverified`；`summary` ≤2048 字符，先结论再证据。
+- JSON 中路径与符号一律写字符串原值（`path:line`、`qual_path`），不加 Markdown 反引号；`line` 为正整数。
+- `dynamic_facts[]` 的 `kind` ∈ `dynamic_method` | `callback` | `fn_ptr` | `macro`；`edges[]` 的 `kind` ∈ `direct_fn` | `dynamic_method` | `callback` | `fn_ptr` | `macro`；`confidence` ∈ 0..1。
+- 标识符、`evidence`、`missing` 条目 ≤512 字符；`dynamic_facts` ≤200 条、`edges` ≤200 条、`missing` ≤100 条。不写与仓库无关的通用说明，不复述工具原始输出。

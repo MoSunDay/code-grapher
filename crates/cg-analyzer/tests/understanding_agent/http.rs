@@ -44,7 +44,7 @@ async fn serve(mut stream: TcpStream, control: Arc<Mutex<Control>>) -> std::io::
     let Some(req) = read_request(&mut stream).await? else {
         return Ok(());
     };
-    let (status, reason, body) = super::handle(&req, &control).await;
+    let (status, reason, body) = super::routes::handle(&req, &control).await;
     let body = body.to_string();
     let response = format!(
         "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\n\
