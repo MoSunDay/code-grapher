@@ -347,8 +347,9 @@ impl OpencodeClient {
     }
 
     /// Like [`complete`](Self::complete), attaching a registered skill first.
-    /// A failed attach is logged, not fatal: the session still carries the
-    /// agent's system prompt.
+    /// A skill that cannot be attached fails the call before the prompt is
+    /// sent (an agent session is blind without its bundle); the session is
+    /// deleted either way.
     pub async fn complete_with_skill(
         &self,
         title: &str,
@@ -358,12 +359,10 @@ impl OpencodeClient {
     ) -> Result<String> {
         let sid = self.create_session(title).await?;
         let before = chrono_now_ms();
-        if let Some(skill) = skill {
-            if let Err(e) = self.attach_skill(&sid, skill).await {
-                tracing::warn!(error = %e, "attach skill failed; continuing without it");
-            }
-        }
         let result = async {
+            if let Some(skill) = skill {
+                self.attach_skill(&sid, skill).await?;
+            }
             self.send_prompt(&sid, prompt).await?;
             self.wait_reply(&sid, before, timeout, Duration::from_millis(800))
                 .await
@@ -385,6 +384,7 @@ fn body_text(body: &Value) -> String {
 fn is_retryable(e: &anyhow::Error) -> bool {
     let msg = format!("{e:#}").to_lowercase();
     msg.contains("timeout")
+        || msg.contains("timed out")
         || msg.contains("connection")
         || msg.contains("502")
         || msg.contains("503")

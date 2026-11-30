@@ -37,10 +37,11 @@ pub async fn run(
         .await
         .with_context(|| format!("create review session {title}"))?;
     let since = now_ms();
-    if let Err(e) = client.attach_skill(&id, spec.skill).await {
-        tracing::warn!(session = %id, error = %e, "attach review skill failed; continuing without it");
-    }
     let reply = async {
+        client
+            .attach_skill(&id, spec.skill)
+            .await
+            .context("attach the review skill")?;
         client.send_prompt(&id, prompt).await?;
         client.wait_reply(&id, since, timeout, POLL).await
     }

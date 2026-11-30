@@ -1,6 +1,7 @@
 //! opencode client wire-level tests against a hand-rolled mock server:
-//! session-create body fields, the `draining` gate on replies and the
-//! skill-attach retry on a session the control plane does not know yet.
+//! session-create body fields, the `draining` gate on replies, the
+//! skill-attach retry on a session the control plane does not know yet, and
+//! a rejected skill attach failing the one-shot call before the prompt.
 
 use cg_analyzer::opencode::{OpencodeClient, SKILL_ATTACH_ATTEMPTS};
 use std::io::{Read, Write};
@@ -286,5 +287,36 @@ async fn wait_reply_keeps_polling_a_textless_message_without_draining_field() {
             .filter(|(p, _)| p.ends_with("/messages"))
             .count()
             >= 2
+    );
+}
+
+#[tokio::test]
+async fn complete_with_skill_fails_before_the_prompt_when_attach_is_rejected() {
+    let seen = Arc::new(Seen::default());
+    *seen.skill_reject.lock().unwrap() = true;
+    let addr = spawn_mock(seen.clone());
+    let client = OpencodeClient::new(format!("http://127.0.0.1:{}", addr.port()), None);
+    let err = client
+        .complete_with_skill(
+            "t",
+            "hello",
+            Duration::from_secs(5),
+            Some("repo-understanding"),
+        )
+        .await
+        .expect_err("a session without its skill must not run the prompt");
+    assert!(format!("{err:#}").contains("400"), "{err:#}");
+    let bodies = seen.bodies.lock().unwrap();
+    assert!(
+        bodies.iter().all(|(p, _)| !p.ends_with("/prompt")),
+        "prompt must not be sent: {bodies:?}"
+    );
+    assert_eq!(
+        bodies
+            .iter()
+            .filter(|(p, _)| p == "/api/sessions/s1")
+            .count(),
+        1,
+        "the session is deleted after the failed attach: {bodies:?}"
     );
 }

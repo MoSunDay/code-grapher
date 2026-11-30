@@ -16,15 +16,15 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
    - `kind`（会话 lane）来自 `CG_LLM_SESSION_KIND`：`agent`（默认，未设置即 `agent`）| `operator`。fleet 控制面在字段缺省时默认 `operator`，而 `operator` 强制按执行分配 Linux 身份，非 root 节点直接拒绝：HTTP 400 `{"error":"execution preflight: operator linux identity is enforced but the node cannot provision accounts"}`；`agent` lane 走普通会话执行器（无 operator 前导），无需任何特殊配置
    - `agent`（会话主 agent）来自 `CG_LLM_AGENT`：`plan`（默认，未设置即 `plan`，只读，mutating operations are intercepted）| `act`（带工具）；两个环境变量留空则省略对应字段
    - 仓库理解 **agent 模式**的每份文档会话由客户端把 `agent` 固定为自定义 agent `cg-repo-understanding`（`OpencodeClient::with_agent`，覆盖 `CG_LLM_AGENT`），并在发送提示词前挂载 skill `repo-understanding`；`kind`/`model` 仍取自 `CG_LLM_SESSION_KIND`/`CG_LLM_MODEL`，见「Agent 与资源（已验证契约）」
-   - 仓库理解**评审阶段**的每个模块会话同样固定 `agent`，但用第二个自定义 agent `cg-repo-review`（发送提示词前挂载 skill `repo-understanding-review`），标题 `review:<module>`，**串行**执行，超时同为 `CG_DOC_TIMEOUT_SECS`；skill 挂载失败只记警告不中断。两个 agent 由每次生成任务的 `register` 阶段一起幂等注册（`agent::register_all`）
+   - 仓库理解**评审阶段**的每个模块会话同样固定 `agent`，但用第二个自定义 agent `cg-repo-review`（发送提示词前挂载 skill `repo-understanding-review`），标题 `review:<module>`，**串行**执行，超时同为 `CG_DOC_TIMEOUT_SECS`；skill 挂载失败则该评审会话直接失败、不发 prompt（规则见下文 `POST /api/sessions/:id/skill`）。两个 agent 由每次生成任务的 `register` 阶段一起幂等注册（`agent::register_all`）
    - 旧版 `opencode serve` 忽略 `kind`/`agent`
    - 响应 `{"id":"agent-<ulid>","execution":{"id":..,"kind":"agent","node_id":..,"status":"running"}}`（旧版仅 `{"id"}`）
    - 503 `{"error":"no ready online node can accept this execution"}` 为瞬时错误（节点离线/尚未 ready），客户端会重试
 2. `POST /api/sessions/{id}/prompt`  body `{"prompt":"<完整提示词>"}` → `{"admitted_seq":N,"driver_ensured":true,"ok":true}`
 3. 轮询 `GET /api/sessions/{id}/messages`：
    - 响应 `{id, meta, harness, draining:bool, messages:[{id, role, blocks:[{kind:"text", text}], model?, created_at, ...}]}`
-   - `draining:true` 表示节点仍在跑本轮（assistant 文本可能不完整）；客户端只在 `draining:false` 时接受回复（旧版缺省该字段亦视为完成）
-   - `draining:false` 但最新 assistant 消息没有任何 text block（实测：`qwen3:32b-ctx6k` 只输出 reasoning 即 `done`）⇒ 客户端立即报错 `turn finished without a text reply`，不再等满 `CG_DOC_TIMEOUT_SECS`，调用方走该文档的 digest 兜底；缺省该字段的旧版服务仍只把非空文本当作完成
+   - `draining:true` 表示节点仍在跑本轮（assistant 文本可能不完整）；客户端只在 `draining:false` 时接受回复（旧版缺省该字段时，仅非空文本视为完成）
+   - `draining:false` 但最新 assistant 消息没有任何 text block（实测：`qwen3:32b-ctx6k` 只输出 reasoning 即 `done`）⇒ 客户端立即报错 `turn finished without a text reply`，不再等满 `CG_DOC_TIMEOUT_SECS`，调用方走该文档的 digest 兜底；缺省该字段的旧版服务仍只把非空文本当作完成；若此时还没有任何晚于提示词的 assistant 消息（实测：节点 `stream failed: chat response incomplete: length` 后即如此，该错误只在节点事件流里），客户端只能等满超时
    - 回复 = role=assistant 且 created_at > prompt 提交时间 的消息，文本 = 该消息所有 kind=text blocks 的 text 拼接
 4. `DELETE /api/sessions/{id}` 清理会话 → 200
 
@@ -74,7 +74,7 @@ opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源�
 ### 会话与 skill
 - `POST /api/sessions` body `{title, agent:"<自定义 agent>", kind:"agent", model?}` → `{id:"agent-<ulid>", execution}`
 - `POST /api/sessions/:id/skill` body `{skill}` → `{ok:true, skill}`
-  - 刚创建的会话可能短暂的对该路由不可见（冷节点上 `create_session` 后 <0.5 s 挂载曾实测 404 `session not found`，数分钟后同一 id 正常）⇒ 客户端 `OpencodeClient::attach_skill` 只对 404 重试：最多 `SKILL_ATTACH_ATTEMPTS`=5 次、间隔 `SKILL_ATTACH_BACKOFF`=400 ms；其它状态码立即失败，仍只记警告不中断会话
+  - 刚创建的会话可能短暂的对该路由不可见（冷节点上 `create_session` 后 <0.5 s 挂载曾实测 404 `session not found`，数分钟后同一 id 正常）⇒ 客户端 `OpencodeClient::attach_skill` 只对 404 重试：最多 `SKILL_ATTACH_ATTEMPTS`=5 次、间隔 `SKILL_ATTACH_BACKOFF`=400 ms；其它状态码立即失败；重试耗尽或非 404 时整个会话失败、不发 prompt（agent / 评审会话没有 skill bundle 就没有可用指令，调用方走该文档的兜底），会话照常删除
 - `GET /api/sessions/:id/subagents` → `{tasks:[]}`
 - `DELETE /api/sessions/:id` 正常清理会话
 - 两个 agent 的本地镜像（Rust `include_str!` 嵌入，注册时上传）：`.opencode/agents/<agent>/{soul,how,output}.md` + `.opencode/skills/<skill>/SKILL.md` + `references/*.md`
