@@ -2,7 +2,8 @@
 
 与上级 `deploy/k8s/code-grapher.yaml`（标准 k3s：hostNetwork + 原生 `hostPath` 卷）的区别：
 本目录是 **init-pro 0.2.0 自研 kubelet** 上跑的那套，镜像走 NodePort，存储用 Pod 注解。
-线上入口 <http://192.168.31.57:30080/>，镜像 `code-grapher:k3as-f59c206`。
+线上入口 <http://192.168.31.57:30080/>，镜像 `code-grapher:k3as-f59c206`（早于仓库理解的 agent 模式，
+见下文「agent 模式的两个前提」）。
 
 ## 存储：为什么不是 `hostPath:` 卷
 
@@ -68,6 +69,27 @@ curl -s -H "$H" -H 'Content-Type: application/json' -X POST --data-binary @"$S" 
 nsenter -t $(pgrep -f '^/usr/local/bin/cg-server') -n \
   curl -s -H "Authorization: Bearer $OPENCODER_SERVER_TOKEN" http://10.244.0.1:18081/api/health
 ```
+
+## agent 模式的两个前提（仓库理解默认走 agent + 独立评审）
+
+`CG_UNDERSTANDING_MODE` 未设时即 `agent`：文档由自定义 agent 通过 **工具网关**
+（`POST /api/tools/<name>`，cg-server 自己监听的 7800）产出，再由 `cg-repo-review`
+逐模块评审。执行 curl 的是宿主上的 opencode 节点（`oc-cg`），不在 Pod netns 里，所以：
+
+1. **镜像必须包含 agent 模式代码**（`understanding/agent/`、`review/`、`tools/` 与
+   migration `0003`）。`k3as-f59c206` 没有：先按 `/root/k3as-d/cg-build/README.md`
+   重建、两节点导入，再更新本目录 Deployment 的 `image` tag。两个 agent
+   （`cg-repo-understanding` / `cg-repo-review`）由服务端在第一次生成时自动注册到控制面，
+   也可手工 `cargo run -p cg-cli -- agent-register`。
+2. **`CG_TOOLS_PUBLIC_URL` 必须指向宿主可达的网关地址**：prompt 里的 `TOOLS:` 行用它拼
+   URL，默认 `http://127.0.0.1:7800` 在节点上指向宿主而非 Pod，agent 回连必然失败
+   （文档全部回退模板、评审全部 `unverified`）。Deployment 里设为 NodePort
+   `http://127.0.0.1:30080`（`docs/understanding.md`「部署」一节给出的宿主可达地址）；
+   若本机回环上探不通 NodePort，改用 Pod IP `http://10.244.0.x:7800`（Pod 重建后 IP 会变，不推荐）。
+   `CG_UNDERSTANDING_MODE=agent` 显式写在 manifest 里，便于和 `pipeline` 兜底切换。
+
+验证（宿主上）：`curl -s -X POST http://127.0.0.1:30080/api/tools/repo_overview -H
+'Authorization: Bearer bogus'` 应回 401 JSON（说明网关地址通、令牌校验生效）。
 
 上线顺序：宿主 systemd 单元（`opencode-cg` / `opencode-cg-node` / `opencode-cg-pod.socket`）→
 Secret → 重建镜像（见 `/root/k3as-d/cg-build/README.md`，新代码才带 generate 端点与前端按钮）→

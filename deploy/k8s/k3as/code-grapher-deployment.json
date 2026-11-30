@@ -69,6 +69,14 @@
                 }
               },
               {
+                "name": "CG_TOOLS_PUBLIC_URL",
+                "value": "http://127.0.0.1:30080"
+              },
+              {
+                "name": "CG_UNDERSTANDING_MODE",
+                "value": "agent"
+              },
+              {
                 "name": "CG_LLM_MODEL",
                 "value": "ollama/qwen3:32b-ctx6k"
               }
