@@ -75,8 +75,10 @@ pub fn summary(d: &RepoDigest) -> String {
         "- 规模：{} 个文件 / {} 行代码 / {} 个符号 / {} 条调用边",
         d.file_count,
         d.loc_total,
-        d.key_symbols.len(),
-        d.call_edges.len()
+        // Totals, like the digest body and the JSON stats: `key_symbols` and
+        // `call_edges` are capped samples, not repository-wide counts.
+        d.symbol_total,
+        d.edge_total
     );
     let langs = d
         .languages
@@ -298,9 +300,9 @@ mod tests {
         }
     }
 
-    #[test]
-    fn header_is_bounded_and_is_the_floor() {
-        let mut d = RepoDigest {
+    /// Digest with more entries than every cap, so the header has to bound it.
+    fn digest_fixture() -> RepoDigest {
+        RepoDigest {
             repo_name: "demo".into(),
             git_url: None,
             file_count: 2,
@@ -330,7 +332,24 @@ mod tests {
             key_symbols: vec![],
             entry_points: vec![],
             call_edges: vec![],
-        };
+        }
+    }
+
+    #[test]
+    fn summary_reports_totals_not_the_key_symbol_sample() {
+        let mut d = digest_fixture();
+        d.symbol_total = 2067;
+        d.edge_total = 9504;
+        d.key_symbols = vec![symbol("a".into(), 1), symbol("b".into(), 2)];
+        d.call_edges = vec![("a".into(), "b".into(), "call".into())];
+        let text = summary(&d);
+        assert!(text.contains("/ 2067 个符号 / 9504 条调用边"), "{text}");
+        assert!(!text.contains("2 个符号"), "{text}");
+    }
+
+    #[test]
+    fn header_is_bounded_and_is_the_floor() {
+        let mut d = digest_fixture();
         let head = header(&d, 2180 * 3);
         assert!(
             estimate_tokens(&head) <= 2180,
