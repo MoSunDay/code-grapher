@@ -5,7 +5,7 @@
 use cg_analyzer::opencode::{OpencodeClient, SKILL_ATTACH_ATTEMPTS};
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Default)]
 struct Seen {
@@ -132,6 +132,28 @@ async fn create_session_sends_kind_agent_and_model_only_when_configured() {
     assert_eq!(blank.agent(), None);
 }
 
+/// Pop the first canned `/messages` reply once the client has polled, so the
+/// next poll sees the following one (the mock always serves the last entry).
+fn advance_after_each_poll(seen: Arc<Seen>) {
+    std::thread::spawn(move || {
+        let mut polls = 0;
+        loop {
+            std::thread::sleep(Duration::from_millis(150));
+            let n = seen
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(p, _)| p.ends_with("/messages"))
+                .count();
+            if n > polls {
+                polls = n;
+                seen.replies.lock().unwrap().remove(0);
+            }
+        }
+    });
+}
+
 #[tokio::test]
 async fn wait_reply_ignores_assistant_message_while_draining() {
     let seen = Arc::new(Seen::default());
@@ -141,25 +163,7 @@ async fn wait_reply_ignores_assistant_message_while_draining() {
         r#"{"draining":false,"messages":[{"role":"assistant","created_at":10,"blocks":[{"kind":"text","text":"final"}]}]}"#.into(),
     ];
     let addr = spawn_mock(seen.clone());
-    // Advance to the next canned reply after each poll.
-    let adv = seen.clone();
-    std::thread::spawn(move || {
-        let mut polls = 0;
-        loop {
-            std::thread::sleep(Duration::from_millis(150));
-            let n = adv
-                .bodies
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(p, _)| p.ends_with("/messages"))
-                .count();
-            if n > polls {
-                polls = n;
-                adv.replies.lock().unwrap().remove(0);
-            }
-        }
-    });
+    advance_after_each_poll(seen.clone());
     let client = OpencodeClient::new(format!("http://127.0.0.1:{}", addr.port()), None);
     let reply = client
         .wait_reply("s1", 5, Duration::from_secs(5), Duration::from_millis(50))
@@ -226,4 +230,61 @@ async fn attach_skill_does_not_retry_other_statuses() {
         .expect_err("a rejected skill must fail the attach");
     assert!(format!("{err:#}").contains("400"), "{err:#}");
     assert_eq!(skill_calls(&seen), 1);
+}
+
+#[tokio::test]
+async fn wait_reply_fails_fast_when_a_finished_turn_has_no_text() {
+    let seen = Arc::new(Seen::default());
+    *seen.replies.lock().unwrap() = vec![
+        // Turn still running: the assistant message is not final.
+        r#"{"draining":true,"messages":[{"role":"assistant","created_at":10,"blocks":[{"kind":"reasoning"}]}]}"#.into(),
+        // Turn over (`done` on the node), but no text block was produced.
+        r#"{"draining":false,"messages":[{"role":"assistant","created_at":10,"blocks":[{"kind":"reasoning"}]}]}"#.into(),
+    ];
+    let addr = spawn_mock(seen.clone());
+    advance_after_each_poll(seen.clone());
+    let client = OpencodeClient::new(format!("http://127.0.0.1:{}", addr.port()), None);
+    let started = Instant::now();
+    let err = client
+        .wait_reply("s1", 5, Duration::from_secs(20), Duration::from_millis(50))
+        .await
+        .expect_err("a finished turn without text must not wait for the timeout");
+    assert!(
+        format!("{err:#}").contains("without a text reply"),
+        "{err:#}"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn wait_reply_keeps_polling_a_textless_message_without_draining_field() {
+    let seen = Arc::new(Seen::default());
+    // Legacy server: no `draining` field, so an empty message may be partial.
+    *seen.replies.lock().unwrap() =
+        vec![r#"{"messages":[{"role":"assistant","created_at":10,"blocks":[]}]}"#.into()];
+    let addr = spawn_mock(seen.clone());
+    let client = OpencodeClient::new(format!("http://127.0.0.1:{}", addr.port()), None);
+    let err = client
+        .wait_reply(
+            "s1",
+            5,
+            Duration::from_millis(400),
+            Duration::from_millis(50),
+        )
+        .await
+        .expect_err("legacy server: only the timeout ends the wait");
+    assert!(format!("{err:#}").contains("timeout"), "{err:#}");
+    assert!(
+        seen.bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(p, _)| p.ends_with("/messages"))
+            .count()
+            >= 2
+    );
 }

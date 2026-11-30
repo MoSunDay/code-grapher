@@ -24,6 +24,7 @@ LLM 能力完全经 opencode server HTTP API 获得。当前宿主机运行的�
 3. 轮询 `GET /api/sessions/{id}/messages`：
    - 响应 `{id, meta, harness, draining:bool, messages:[{id, role, blocks:[{kind:"text", text}], model?, created_at, ...}]}`
    - `draining:true` 表示节点仍在跑本轮（assistant 文本可能不完整）；客户端只在 `draining:false` 时接受回复（旧版缺省该字段亦视为完成）
+   - `draining:false` 但最新 assistant 消息没有任何 text block（实测：`qwen3:32b-ctx6k` 只输出 reasoning 即 `done`）⇒ 客户端立即报错 `turn finished without a text reply`，不再等满 `CG_DOC_TIMEOUT_SECS`，调用方走该文档的 digest 兜底；缺省该字段的旧版服务仍只把非空文本当作完成
    - 回复 = role=assistant 且 created_at > prompt 提交时间 的消息，文本 = 该消息所有 kind=text blocks 的 text 拼接
 4. `DELETE /api/sessions/{id}` 清理会话 → 200
 

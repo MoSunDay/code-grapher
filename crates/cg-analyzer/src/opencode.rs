@@ -246,7 +246,10 @@ impl OpencodeClient {
         Ok(())
     }
 
-    /// Poll messages until an assistant reply newer than `since` appears.
+    /// Poll messages until an assistant reply newer than `since` appears;
+    /// fails as soon as the node finishes the turn without any text
+    /// (explicit `draining:false`, see [`Self::fetch_reply`] semantics in
+    /// docs/opencode-server.md), or when `timeout` elapses.
     pub async fn wait_reply(
         &self,
         session_id: &str,
@@ -261,7 +264,11 @@ impl OpencodeClient {
             }
             match self.fetch_reply(session_id, since_ms).await {
                 Ok(Some(text)) if !text.trim().is_empty() => return Ok(text),
-                Ok(_) => {}
+                // `draining:false` with no text block: the node ended the turn
+                // without a reply (observed: reasoning-only output); waiting
+                // for the timeout would not change that.
+                Ok(Some(_)) => return Err(anyhow!("turn finished without a text reply")),
+                Ok(None) => {}
                 Err(e) if is_retryable(&e) => tracing::warn!(error = %e, "transient fetch error"),
                 Err(e) => return Err(e),
             }
@@ -302,19 +309,29 @@ impl OpencodeClient {
         if msgs.draining == Some(true) {
             return Ok(None);
         }
-        Ok(msgs
+        let Some(latest) = msgs
             .messages
             .iter()
             .filter(|m| m.role == "assistant" && m.created_at > since_ms)
             .max_by_key(|m| m.created_at)
-            .map(|m| {
-                m.blocks
-                    .iter()
-                    .filter(|b| b.kind == "text")
-                    .map(|b| b.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }))
+        else {
+            return Ok(None);
+        };
+        let text = latest
+            .blocks
+            .iter()
+            .filter(|b| b.kind == "text")
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // An explicit `draining:false` means the turn is over, so even an empty
+        // text (reasoning- or tool-only assistant message) is final. Without
+        // the field (legacy server) an empty message may still be filling up.
+        if msgs.draining == Some(false) || !text.trim().is_empty() {
+            Ok(Some(text))
+        } else {
+            Ok(None)
+        }
     }
 
     /// Best effort: the session is discarded even when the call fails.
