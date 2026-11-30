@@ -73,6 +73,7 @@ opencoder-server 0.1.1 的控制面把 agent 当作「元数据 + 四类资源�
 ### 会话与 skill
 - `POST /api/sessions` body `{title, agent:"<自定义 agent>", kind:"agent", model?}` → `{id:"agent-<ulid>", execution}`
 - `POST /api/sessions/:id/skill` body `{skill}` → `{ok:true, skill}`
+  - 刚创建的会话可能短暂的对该路由不可见（冷节点上 `create_session` 后 <0.5 s 挂载曾实测 404 `session not found`，数分钟后同一 id 正常）⇒ 客户端 `OpencodeClient::attach_skill` 只对 404 重试：最多 `SKILL_ATTACH_ATTEMPTS`=5 次、间隔 `SKILL_ATTACH_BACKOFF`=400 ms；其它状态码立即失败，仍只记警告不中断会话
 - `GET /api/sessions/:id/subagents` → `{tasks:[]}`
 - `DELETE /api/sessions/:id` 正常清理会话
 - 两个 agent 的本地镜像（Rust `include_str!` 嵌入，注册时上传）：`.opencode/agents/<agent>/{soul,how,output}.md` + `.opencode/skills/<skill>/SKILL.md` + `references/*.md`

@@ -22,6 +22,12 @@ pub struct OpencodeClient {
     http: reqwest::Client,
 }
 
+/// Attempts to attach a skill to a freshly created session before giving up
+/// (the control plane may answer 404 for a session it has just returned).
+pub const SKILL_ATTACH_ATTEMPTS: u32 = 5;
+/// Pause between those attempts.
+pub const SKILL_ATTACH_BACKOFF: Duration = Duration::from_millis(400);
+
 fn env_url() -> String {
     std::env::var("OPENCODER_SERVER_URL").unwrap_or_else(|_| "http://127.0.0.1:34096".into())
 }
@@ -164,19 +170,30 @@ impl OpencodeClient {
     }
 
     /// Attach a registered skill to a session (`POST /api/sessions/{id}/skill`).
+    /// The control plane can hand out a session id before its skill route can
+    /// see the session (404 right after `create_session`, observed on a cold
+    /// node), so a 404 is retried [`SKILL_ATTACH_ATTEMPTS`] times with a short
+    /// backoff; every other status fails immediately.
     pub async fn attach_skill(&self, session_id: &str, skill: &str) -> Result<()> {
         let path = format!("/api/sessions/{session_id}/skill");
-        let (status, body) = self
-            .send(
-                Method::POST,
-                &path,
-                Some(&serde_json::json!({ "skill": skill })),
-            )
-            .await?;
-        if !status.is_success() {
-            return Err(anyhow!("POST {path} -> {status}: {}", body_text(&body)));
+        let body = serde_json::json!({ "skill": skill });
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let (status, resp) = self.send(Method::POST, &path, Some(&body)).await?;
+            if status.is_success() {
+                return Ok(());
+            }
+            if status != StatusCode::NOT_FOUND || attempt >= SKILL_ATTACH_ATTEMPTS {
+                return Err(anyhow!("POST {path} -> {status}: {}", body_text(&resp)));
+            }
+            tracing::debug!(
+                attempt,
+                session_id,
+                "skill attach got 404 for a fresh session; retrying"
+            );
+            tokio::time::sleep(SKILL_ATTACH_BACKOFF).await;
         }
-        Ok(())
     }
 
     async fn post_json<T: for<'de> Deserialize<'de>>(
